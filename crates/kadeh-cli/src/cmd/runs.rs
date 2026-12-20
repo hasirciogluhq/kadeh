@@ -113,7 +113,11 @@ async fn follow(app: &App, info: ProcessInfo) -> Result<i32> {
             ControlFlow::Continue(())
         },
     );
+    // Log lines come from the `logs` stream above; the events stream only adds the rest.
     let events = app.stream(Request::Events { bottle: Some(info.bottle.clone()) }, |ev| {
+        if matches!(ev, Event::Log { .. }) {
+            return ControlFlow::Continue(());
+        }
         if let Some(text) = format_event(&ev, Some(id)) {
             eprintln!("{text}");
         }

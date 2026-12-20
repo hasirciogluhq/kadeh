@@ -1,0 +1,550 @@
+//! End-to-end tests: a real socket server over a temp KADEH_HOME, real `/bin/sh` processes,
+//! real `sandbox-exec`, and the watchdog against a SIGSTOPped service. None of these call
+//! `kadeh_core` functions that are still `todo!()`: processes are hand-built plans.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use kadeh_core::launch::LaunchPlan;
+use kadeh_core::Paths;
+use kadeh_proto::{
+    Backend, BottleConfig, Client, DebugOptions, DebugPreset, Event, KillTarget, LogLine, LogStreamSel, ProcessId,
+    ProcessInfo, ProcessState, Reply, Request, RestartPolicy, PROTOCOL_VERSION,
+};
+use tokio::net::UnixListener;
+use tokio::task::JoinHandle;
+
+use crate::dispatch::Dispatcher;
+use crate::server;
+use crate::{session, util, watchdog_once};
+
+/// Short root: unix socket paths are limited to 104 bytes on macOS.
+fn temp_root(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("kt-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    root
+}
+
+fn plan(root: &Path, program: &str, args: &[&str]) -> LaunchPlan {
+    let mut env = BTreeMap::new();
+    env.insert("PATH".to_string(), "/usr/bin:/bin:/usr/sbin:/sbin".to_string());
+    LaunchPlan {
+        program: PathBuf::from(program),
+        args: args.iter().map(|a| a.to_string()).collect(),
+        env,
+        cwd: root.to_path_buf(),
+        sandbox_profile: None,
+        imports: Vec::new(),
+        winedebug: "-all".into(),
+        wineserver: PathBuf::from("/usr/bin/true"),
+        prefix: root.join("prefix"),
+    }
+}
+
+struct Svc {
+    dispatcher: Dispatcher,
+    client: Client,
+    paths: Paths,
+    accept: JoinHandle<()>,
+}
+
+/// The same socket server `serve` runs, without signal handling.
+async fn start_svc(root: &Path) -> Svc {
+    let paths = Paths::at(root);
+    for d in [paths.run_dir(), paths.logs(), paths.sessions()] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let dispatcher = Dispatcher::new(paths.clone());
+    dispatcher.start().await;
+    let listener = UnixListener::bind(paths.socket()).unwrap();
+    fs::set_permissions(paths.socket(), fs::Permissions::from_mode(0o600)).unwrap();
+    let accept = tokio::spawn(server::accept_loop(listener, dispatcher.clone(), dispatcher.inner.shutdown.subscribe()));
+    let client = Client::new(paths.socket());
+    Svc { dispatcher, client, paths, accept }
+}
+
+async fn call(client: &Client, req: Request) -> Reply {
+    client.call(req, None).await.unwrap_or_else(|e| panic!("request failed: {e}"))
+}
+
+async fn process(client: &Client, id: ProcessId) -> ProcessInfo {
+    match call(client, Request::ProcessInfo { id }).await {
+        Reply::Process(p) => p,
+        other => panic!("unexpected reply {other:?}"),
+    }
+}
+
+/// Poll until the process state satisfies `done`, or fail after `secs`.
+async fn wait_state(client: &Client, id: ProcessId, secs: u64, done: impl Fn(&ProcessState) -> bool) -> ProcessInfo {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let info = process(client, id).await;
+        if done(&info.state) {
+            return info;
+        }
+        assert!(Instant::now() < deadline, "timed out; last state {:?}", info.state);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn is_terminal(s: &ProcessState) -> bool {
+    matches!(s, ProcessState::Exited { .. } | ProcessState::Killed | ProcessState::FailedToStart { .. })
+}
+
+async fn logs(client: &Client, id: ProcessId, stream: LogStreamSel) -> Vec<LogLine> {
+    match call(client, Request::Logs { id, stream, tail: None, grep: None, follow: false }).await {
+        Reply::Logs(lines) => lines,
+        other => panic!("unexpected reply {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn socket_ping_status_and_shutdown() {
+    let root = temp_root("ping");
+    let svc = start_svc(&root).await;
+    match call(&svc.client, Request::Ping).await {
+        Reply::Pong { protocol, pid, .. } => {
+            assert_eq!(protocol, PROTOCOL_VERSION);
+            assert_eq!(pid, std::process::id());
+        }
+        other => panic!("unexpected reply {other:?}"),
+    }
+    match call(&svc.client, Request::Status).await {
+        Reply::Status(st) => {
+            assert_eq!(st.socket, svc.paths.socket());
+            assert_eq!(st.log_file, svc.paths.service_log());
+            assert!(st.mcp_url.is_none());
+            assert_eq!(st.processes_running, 0);
+        }
+        other => panic!("unexpected reply {other:?}"),
+    }
+    assert!(matches!(call(&svc.client, Request::Shutdown).await, Reply::Ok));
+    tokio::time::timeout(Duration::from_secs(5), svc.accept).await.expect("accept loop stops").unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn process_output_and_exit_state_are_recorded() {
+    let root = temp_root("exit");
+    let svc = start_svc(&root).await;
+    let p = plan(&root, "/bin/sh", &["-c", "echo hi; echo err >&2; exit 3"]);
+    let started = svc.dispatcher.start_plan_for_tests("t", p, BottleConfig::default()).await.unwrap();
+    let info = wait_state(&svc.client, started.id, 10, is_terminal).await;
+    assert_eq!(info.state, ProcessState::Exited { code: Some(3), signal: None });
+    assert!(info.ended_at.is_some());
+
+    let all = logs(&svc.client, started.id, LogStreamSel::Both).await;
+    assert!(all.iter().any(|l| l.stream == LogStreamSel::Stdout && l.line == "hi"), "{all:?}");
+    assert!(all.iter().any(|l| l.stream == LogStreamSel::Stderr && l.line == "err"), "{all:?}");
+    let err_only = logs(&svc.client, started.id, LogStreamSel::Stderr).await;
+    assert_eq!(err_only.iter().map(|l| l.line.as_str()).collect::<Vec<_>>(), ["err"]);
+    let grepped = match call(
+        &svc.client,
+        Request::Logs { id: started.id, stream: LogStreamSel::Both, tail: Some(10), grep: Some("HI".into()), follow: false },
+    )
+    .await
+    {
+        Reply::Logs(l) => l,
+        other => panic!("unexpected reply {other:?}"),
+    };
+    assert_eq!(grepped.len(), 1);
+    assert!(root.join("sessions").join(started.id.to_string()).join("stdout.log").exists());
+
+    // meta.json follows the state
+    let meta = session::read_meta(&started.session_dir).unwrap();
+    assert_eq!(meta.process.state, ProcessState::Exited { code: Some(3), signal: None });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn follow_streams_live_lines_then_ends_with_the_process() {
+    let root = temp_root("follow");
+    let svc = start_svc(&root).await;
+    let p = plan(&root, "/bin/sh", &["-c", "echo one; sleep 1; echo two"]);
+    let started = svc.dispatcher.start_plan_for_tests("t", p, BottleConfig::default()).await.unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Event>(64);
+    let client = Client::new(svc.paths.socket());
+    let id = started.id;
+    let follower = tokio::spawn(async move {
+        client.stream(Request::Logs { id, stream: LogStreamSel::Stdout, tail: None, grep: None, follow: true }, tx).await
+    });
+    let mut lines = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while let Ok(Some(ev)) = tokio::time::timeout_at(deadline, rx.recv()).await {
+        if let Event::Log { line, .. } = ev {
+            lines.push(line.line);
+        }
+    }
+    follower.await.unwrap().unwrap();
+    assert_eq!(lines, ["one", "two"]);
+    assert!(is_terminal(&process(&svc.client, started.id).await.state));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kill_takes_the_whole_process_group() {
+    let root = temp_root("kill");
+    let svc = start_svc(&root).await;
+    let p = plan(&root, "/bin/sh", &["-c", "sleep 60 & sleep 60"]);
+    let started = svc.dispatcher.start_plan_for_tests("t", p, BottleConfig::default()).await.unwrap();
+    let pgid = started.pid.expect("pid") as i32;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let t0 = Instant::now();
+    assert!(matches!(call(&svc.client, Request::Kill { target: KillTarget::Process(started.id) }).await, Reply::Ok));
+    assert!(t0.elapsed() < Duration::from_secs(10), "kill took {:?}", t0.elapsed());
+    let info = wait_state(&svc.client, started.id, 10, is_terminal).await;
+    assert_eq!(info.state, ProcessState::Killed);
+    // No member of the group is left (kill(-pgid, 0) fails with ESRCH).
+    assert!(!util::signal(-pgid, 0), "process group {pgid} still has members");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn diagnose_names_missing_dll_and_exit_code() {
+    let root = temp_root("diag");
+    let svc = start_svc(&root).await;
+    let script = "echo 'err:module:import_dll Library foo.dll (which is needed by L\"x.exe\") not found' >&2; \
+                  echo 'err:seh:RtlpRaiseException' >&2; exit 3";
+    let p = plan(&root, "/bin/sh", &["-c", script]);
+    let started = svc.dispatcher.start_plan_for_tests("t", p, BottleConfig::default()).await.unwrap();
+    wait_state(&svc.client, started.id, 10, is_terminal).await;
+    let d = match call(&svc.client, Request::Diagnose { id: started.id }).await {
+        Reply::Diagnosis(d) => d,
+        other => panic!("unexpected reply {other:?}"),
+    };
+    let titles: Vec<&str> = d.findings.iter().map(|f| f.title.as_str()).collect();
+    assert!(titles.contains(&"missing DLL: foo.dll"), "{titles:?}");
+    assert!(titles.contains(&"exited with code 3"), "{titles:?}");
+    assert!(titles.iter().any(|t| t.contains("err:seh")), "{titles:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn debug_bundle_is_a_tarball_with_the_session() {
+    let root = temp_root("bundle");
+    let svc = start_svc(&root).await;
+    let p = plan(&root, "/bin/sh", &["-c", "echo bundled"]);
+    let started = svc.dispatcher.start_plan_for_tests("t", p, BottleConfig::default()).await.unwrap();
+    wait_state(&svc.client, started.id, 10, is_terminal).await;
+    let path = match call(&svc.client, Request::DebugBundle { id: started.id }).await {
+        Reply::Bundle { path } => path,
+        other => panic!("unexpected reply {other:?}"),
+    };
+    assert!(path.is_file(), "{}", path.display());
+    let listing = Command::new("/usr/bin/tar").arg("-tzf").arg(&path).output().unwrap();
+    let names = String::from_utf8_lossy(&listing.stdout).to_string();
+    let base = format!("kadeh-debug-{}", started.id);
+    for f in ["meta.json", "stdout.log", "combined.log", "doctor.txt", "service.log.tail"] {
+        assert!(names.contains(&format!("{base}/{f}")), "missing {f} in {names}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn memory_status_lists_the_process_tree() {
+    let root = temp_root("mem");
+    let svc = start_svc(&root).await;
+    let p = plan(&root, "/bin/sh", &["-c", "sleep 30 & sleep 30"]);
+    let started = svc.dispatcher.start_plan_for_tests("mem", p, BottleConfig::default()).await.unwrap();
+    // The monitor refreshes the tree every 2 s.
+    let info = {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let info = process(&svc.client, started.id).await;
+            if !info.children.is_empty() && info.rss_bytes.is_some() {
+                break info;
+            }
+            assert!(Instant::now() < deadline, "no children seen");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    assert!(info.children.iter().any(|c| c.name == "sleep"), "{:?}", info.children);
+    let mem = match call(&svc.client, Request::Memory).await {
+        Reply::Memory(m) => m,
+        other => panic!("unexpected reply {other:?}"),
+    };
+    assert!(mem.total_bytes > 1 << 30);
+    assert!(mem.free_percent <= 100);
+    assert!(mem.top.iter().any(|h| h.process_id == Some(started.id)), "{:?}", mem.top);
+    assert!(matches!(call(&svc.client, Request::Kill { target: KillTarget::Process(started.id) }).await, Reply::Ok));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sandbox_denial_is_recorded_and_served() {
+    let root = temp_root("sbx");
+    let svc = start_svc(&root).await;
+    let secret = root.join("secret.txt");
+    fs::write(&secret, "classified").unwrap();
+    // Seatbelt matches resolved paths: /var is /private/var on macOS.
+    let secret = fs::canonicalize(&secret).unwrap();
+    let profile = format!(
+        "(version 1)\n(allow default)\n(deny file-read-data (subpath \"{}\"))\n",
+        secret.display()
+    );
+    let profile_path = root.join("p.sb");
+    fs::write(&profile_path, &profile).unwrap();
+    // A long-lived sandboxed process that keeps trying the denied read, like a Wine process.
+    let script = format!(
+        "import time\nwhile True:\n    try:\n        open({:?}).read()\n    except OSError:\n        pass\n    time.sleep(0.3)\n",
+        secret.display().to_string()
+    );
+    let mut p = plan(&root, "/usr/bin/sandbox-exec", &["-f", profile_path.to_str().unwrap(), "/usr/bin/python3", "-c", &script]);
+    p.sandbox_profile = Some(profile);
+    let started = svc.dispatcher.start_plan_for_tests("sbx", p, BottleConfig::default()).await.unwrap();
+    assert!(started.sandboxed);
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let found = loop {
+        let v = match call(
+            &svc.client,
+            Request::SandboxViolations { id: Some(started.id), bottle: None, limit: None },
+        )
+        .await
+        {
+            Reply::SandboxViolations(v) => v,
+            other => panic!("unexpected reply {other:?}"),
+        };
+        if v.iter().any(|x| x.operation == "file-read-data") {
+            break v;
+        }
+        assert!(Instant::now() < deadline, "no sandbox denial recorded");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    };
+    let hit = found.iter().find(|x| x.operation == "file-read-data").unwrap();
+    assert_eq!(hit.process_id, Some(started.id));
+    assert_eq!(hit.bottle.as_deref(), Some("sbx"));
+    assert!(hit.target.contains("secret.txt"), "{hit:?}");
+    // The denial is also in the bottle-scoped query.
+    match call(&svc.client, Request::SandboxViolations { id: None, bottle: Some("sbx".into()), limit: Some(50) }).await {
+        Reply::SandboxViolations(v) => assert!(!v.is_empty()),
+        other => panic!("unexpected reply {other:?}"),
+    }
+    let d = match call(&svc.client, Request::Diagnose { id: started.id }).await {
+        Reply::Diagnosis(d) => d,
+        other => panic!("unexpected reply {other:?}"),
+    };
+    assert!(d.findings.iter().any(|f| f.title.contains("sandbox denial")));
+    assert!(matches!(call(&svc.client, Request::Kill { target: KillTarget::Process(started.id) }).await, Reply::Ok));
+    wait_state(&svc.client, started.id, 10, is_terminal).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn session_ids_survive_a_restart() {
+    let root = temp_root("ids");
+    let first = Dispatcher::new(Paths::at(&root));
+    fs::create_dir_all(root.join("sessions")).unwrap();
+    let a = first.inner.alloc_id().unwrap();
+    let b = first.inner.alloc_id().unwrap();
+    drop(first);
+    let second = Dispatcher::new(Paths::at(&root));
+    let c = second.inner.alloc_id().unwrap();
+    assert!(a < b && b < c, "{a} {b} {c}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn running_process_is_readopted_by_a_new_service_run() {
+    let root = temp_root("adopt");
+    // A program whose path contains "wine" passes the re-adoption check.
+    let fake_wine = root.join("fake-wine");
+    fs::write(&fake_wine, "#!/bin/sh\nsleep 30\n").unwrap();
+    fs::set_permissions(&fake_wine, fs::Permissions::from_mode(0o755)).unwrap();
+    let svc = start_svc(&root).await;
+    let p = plan(&root, fake_wine.to_str().unwrap(), &[]);
+    let started = svc.dispatcher.start_plan_for_tests("adopt", p, BottleConfig::default()).await.unwrap();
+    let pid = started.pid.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // A new service run on the same root (the old one "crashed" but its child keeps running).
+    let second = Dispatcher::new(Paths::at(&root));
+    let adopted = second.start().await;
+    assert_eq!(adopted, 1);
+    let info = second.inner.state_lock().procs.get(&started.id).unwrap().info.clone();
+    assert_eq!(info.state, ProcessState::Running);
+    assert!(util::pid_alive(pid));
+
+    // Killing through the new service works on the adopted process.
+    assert!(matches!(
+        second.call(Request::Kill { target: KillTarget::Process(started.id) }, None).await.unwrap(),
+        Reply::Ok
+    ));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = second.inner.state_lock().procs.get(&started.id).unwrap().info.state.clone();
+        if state == ProcessState::Killed {
+            break;
+        }
+        assert!(Instant::now() < deadline, "adopted process not marked Killed: {state:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!util::pid_alive(pid));
+    svc.accept.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn process_gone_while_service_was_down_is_marked_ended() {
+    let root = temp_root("gone");
+    let paths = Paths::at(&root);
+    let dir = paths.session(7);
+    fs::create_dir_all(&dir).unwrap();
+    let meta = session::SessionMeta {
+        process: ProcessInfo {
+            id: 7,
+            bottle: "b".into(),
+            program: "x".into(),
+            args: vec![],
+            pid: Some(999_999),
+            state: ProcessState::Running,
+            started_at: chrono::Utc::now(),
+            ended_at: None,
+            session_dir: dir.clone(),
+            winedebug: String::new(),
+            sandboxed: false,
+            rss_bytes: None,
+            children: vec![],
+            restarts: 0,
+        },
+        config: BottleConfig::default(),
+        keepalive: false,
+        trace: false,
+        pgid: None,
+        wineserver: PathBuf::new(),
+        prefix: PathBuf::new(),
+        env: BTreeMap::new(),
+    };
+    session::write_meta(&dir, &meta).unwrap();
+    let d = Dispatcher::new(paths);
+    assert_eq!(d.start().await, 0);
+    let back = session::read_meta(&dir).unwrap();
+    assert_eq!(back.process.state, ProcessState::Exited { code: None, signal: None });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bottle_config_defaults_are_sane() {
+    // Pure data checks that the policy defaults used by the service match the proto docs.
+    let cfg = BottleConfig::default();
+    assert_eq!(cfg.restart, RestartPolicy::Never);
+    assert_eq!(cfg.debug, DebugPreset::Errors);
+    let opts = DebugOptions::default();
+    assert!(!opts.sandbox_trace);
+}
+
+/// The service binary for the watchdog test: `target/<profile>/examples/svc`, found from the
+/// test executable's location (the nearest `debug` or `release` ancestor).
+fn svc_example() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let profile_dir = exe
+        .ancestors()
+        .find(|p| matches!(p.file_name().and_then(|n| n.to_str()), Some("debug" | "release")))
+        .expect("test executable is not under target/<profile>");
+    profile_dir.join("examples").join("svc")
+}
+
+#[test]
+fn watchdog_restarts_a_hung_service() {
+    let exe = svc_example();
+    assert!(exe.is_file(), "build the example first: {}", exe.display());
+    let root = temp_root("wd");
+    let paths = Paths::at(&root);
+    fs::create_dir_all(paths.run_dir()).unwrap();
+    let mut svc = Command::new(&exe)
+        .env("KADEH_HOME", &root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let client = Client::new(paths.socket());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let old_pid = loop {
+        if let Ok(Reply::Pong { pid, .. }) = rt.block_on(client.call(Request::Ping, None)) {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "service did not start");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(old_pid, svc.id());
+
+    // Hang it: a stopped process cannot answer the ping.
+    unsafe { libc::kill(old_pid as i32, libc::SIGSTOP) };
+    let report = watchdog_once(&exe, &paths).unwrap();
+    assert!(
+        report.actions.iter().any(|a| a.starts_with(&format!("SIGKILL service pid {old_pid}"))),
+        "{:?}",
+        report.actions
+    );
+    assert!(report.actions.iter().any(|a| a.contains("service answers again")), "{:?}", report.actions);
+    assert!(report.service_alive);
+
+    // The restarted service is a different process and answers.
+    let new_pid = match rt.block_on(client.call(Request::Ping, None)).unwrap() {
+        Reply::Pong { pid, .. } => pid,
+        other => panic!("unexpected reply {other:?}"),
+    };
+    assert_ne!(new_pid, old_pid);
+    let log = fs::read_to_string(paths.logs().join("watchdog.log")).unwrap();
+    assert!(log.contains("SIGKILL service pid"), "{log}");
+
+    // Killed outright: no answer and no live pid, so the watchdog starts a fresh service.
+    unsafe { libc::kill(new_pid as i32, libc::SIGKILL) };
+    std::thread::sleep(Duration::from_millis(300));
+    let second = watchdog_once(&exe, &paths).unwrap();
+    assert!(second.actions.iter().any(|a| a.contains("no live service process")), "{:?}", second.actions);
+    assert!(second.actions.iter().any(|a| a.contains("service answers again")), "{:?}", second.actions);
+    let third_pid = match rt.block_on(client.call(Request::Ping, None)).unwrap() {
+        Reply::Pong { pid, .. } => pid,
+        other => panic!("unexpected reply {other:?}"),
+    };
+    assert_ne!(third_pid, new_pid);
+
+    let _ = rt.block_on(client.call(Request::Shutdown, None));
+    let _ = svc.wait();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bottle_kill_and_shutdown_stop_managed_processes() {
+    let root = temp_root("bkill");
+    let svc = start_svc(&root).await;
+    let a = svc
+        .dispatcher
+        .start_plan_for_tests("ba", plan(&root, "/bin/sh", &["-c", "sleep 60"]), BottleConfig::default())
+        .await
+        .unwrap();
+    let b = svc
+        .dispatcher
+        .start_plan_for_tests("bb", plan(&root, "/bin/sh", &["-c", "sleep 60"]), BottleConfig::default())
+        .await
+        .unwrap();
+    assert!(matches!(
+        call(&svc.client, Request::Kill { target: KillTarget::Bottle("ba".into()) }).await,
+        Reply::Ok
+    ));
+    wait_state(&svc.client, a.id, 15, is_terminal).await;
+    assert_eq!(process(&svc.client, a.id).await.state, ProcessState::Killed);
+    assert!(process(&svc.client, b.id).await.state == ProcessState::Running, "other bottle must keep running");
+
+    // Shutdown kills everything that is left. The socket stops accepting afterwards, so the
+    // final state is read in-process.
+    assert!(matches!(call(&svc.client, Request::Shutdown).await, Reply::Ok));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let state = svc.dispatcher.inner.state_lock().procs.get(&b.id).unwrap().info.state.clone();
+        if state == ProcessState::Killed {
+            break;
+        }
+        assert!(Instant::now() < deadline, "shutdown left the process in {state:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(5), svc.accept).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_failure_does_not_stop_the_service() {
+    // kadeh_mcp::serve_http may still be unimplemented; the service must survive it either way.
+    let root = temp_root("mcp");
+    let svc = start_svc(&root).await;
+    crate::start_mcp(&svc.dispatcher, "127.0.0.1:0".parse().unwrap(), root.join("mcp.token"));
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(matches!(call(&svc.client, Request::Ping).await, Reply::Pong { .. }));
+    svc.accept.abort();
+}
