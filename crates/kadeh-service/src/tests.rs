@@ -268,6 +268,44 @@ async fn memory_status_lists_the_process_tree() {
     assert!(matches!(call(&svc.client, Request::Kill { target: KillTarget::Process(started.id) }).await, Reply::Ok));
 }
 
+/// Wine detaches services.exe & co. to ppid 1 and rewrites their argv to a Windows path.
+/// They must still count for the bottle, found by their cwd inside the prefix.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn orphaned_wine_process_is_attributed_by_prefix_cwd() {
+    let root = temp_root("orphan");
+    let svc = start_svc(&root).await;
+    let drive_c = root.join("prefix/drive_c");
+    fs::create_dir_all(&drive_c).unwrap();
+    let p = plan(&root, "/bin/sh", &["-c", "sleep 30"]);
+    let started = svc.dispatcher.start_plan_for_tests("orph", p, BottleConfig::default()).await.unwrap();
+
+    // Double fork so the orphan's parent is launchd, like Wine's daemons.
+    let status = Command::new("/bin/bash")
+        .arg("-c")
+        .arg(r#"cd "$1" && (exec -a 'C:\windows\system32\orphan.exe' sleep 30 &)"#)
+        .arg("bash")
+        .arg(&drive_c)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let orphan = loop {
+        let info = process(&svc.client, started.id).await;
+        if let Some(c) = info.children.iter().find(|c| c.name == "orphan.exe") {
+            break c.clone();
+        }
+        assert!(Instant::now() < deadline, "orphan not attributed: {:?}", info.children);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(orphan.ppid, 1);
+    assert_eq!(orphan.bottle.as_deref(), Some("orph"));
+    util::signal(orphan.pid as i32, libc::SIGKILL);
+    assert!(matches!(call(&svc.client, Request::Kill { target: KillTarget::Process(started.id) }).await, Reply::Ok));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sandbox_denial_is_recorded_and_served() {
     let root = temp_root("sbx");

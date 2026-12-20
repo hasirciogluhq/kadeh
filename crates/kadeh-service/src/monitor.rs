@@ -101,10 +101,52 @@ pub(crate) async fn refresh_tree(inner: &Arc<Inner>) -> std::io::Result<()> {
             m.persist();
         }
     }
+    adopt_orphans(&mut st, &rows, &mut owners, &mut host);
     st.owners = owners;
     st.ppid = rows.iter().map(|r| (r.pid, r.ppid)).collect();
     st.host = host;
     Ok(())
+}
+
+/// Wine detaches its long-lived processes (services.exe, winedevice.exe, steam.exe started
+/// through start.exe) to ppid 1, so they are not descendants of the program kadeh spawned.
+/// Attribute them by their working directory, which Wine keeps inside the bottle's prefix.
+/// A bottle's orphans go to its oldest running non-keep-alive process (else any).
+fn adopt_orphans(st: &mut State, rows: &[PsRow], owners: &mut HashMap<u32, Owner>, host: &mut Vec<HostProcess>) {
+    let mut managed: Vec<(&crate::supervisor::Managed, bool)> =
+        st.procs.values().filter(|m| m.is_running() && m.info.pid.is_some()).map(|m| (m, m.keepalive)).collect();
+    if managed.is_empty() {
+        return;
+    }
+    managed.sort_by_key(|(m, keepalive)| (*keepalive, m.info.id));
+    let mut prefixes: Vec<(std::path::PathBuf, ProcessId)> = Vec::new();
+    for (m, _) in managed {
+        let p = std::fs::canonicalize(&m.prefix).unwrap_or_else(|_| m.prefix.clone());
+        if !prefixes.iter().any(|(q, _)| *q == p) {
+            prefixes.push((p, m.info.id));
+        }
+    }
+    for row in rows {
+        if owners.contains_key(&row.pid) || tree::is_wineserver(&row.args) || !tree::looks_like_wine(&row.args) {
+            continue;
+        }
+        let Some(cwd) = tree::cwd_of(row.pid) else { continue };
+        let Some(&id) = tree::owner_by_cwd(&cwd, &prefixes) else { continue };
+        let Some(m) = st.procs.get_mut(&id) else { continue };
+        let hp = HostProcess {
+            pid: row.pid,
+            ppid: row.ppid,
+            name: tree::display_name(&row.args),
+            rss_bytes: row.rss_bytes,
+            process_id: Some(id),
+            bottle: Some(m.info.bottle.clone()),
+        };
+        m.info.rss_bytes = Some(m.info.rss_bytes.unwrap_or(0) + row.rss_bytes);
+        m.info.children.push(hp.clone());
+        m.members.push(row.pid);
+        owners.insert(row.pid, Owner { id, bottle: m.info.bottle.clone() });
+        host.push(hp);
+    }
 }
 
 /// Read memory, emit `Health` on pressure changes and trim caches when critical.
