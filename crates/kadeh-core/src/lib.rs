@@ -10,6 +10,8 @@ pub mod runtime;
 pub mod sandbox;
 pub mod winsvc;
 
+mod util;
+
 pub use paths::Paths;
 
 /// Progress callback for long operations (download, unpack, wineboot).

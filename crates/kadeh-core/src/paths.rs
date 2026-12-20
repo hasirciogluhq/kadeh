@@ -22,7 +22,11 @@ pub struct Paths {
 impl Paths {
     /// Resolve the root from `$KADEH_HOME` or the default. Does not create anything.
     pub fn discover() -> Self {
-        todo!()
+        let root = match std::env::var_os("KADEH_HOME") {
+            Some(v) if !v.is_empty() => PathBuf::from(v),
+            _ => home_dir().join("Library/Application Support/kadeh"),
+        };
+        Self { root }
     }
 
     pub fn at(root: impl Into<PathBuf>) -> Self {
@@ -31,7 +35,19 @@ impl Paths {
 
     /// Create every top-level dir.
     pub fn ensure(&self) -> std::io::Result<()> {
-        todo!()
+        for dir in [
+            self.root.clone(),
+            self.runtimes(),
+            self.templates(),
+            self.bottles(),
+            self.sessions(),
+            self.run_dir(),
+            self.logs(),
+            self.cache(),
+        ] {
+            std::fs::create_dir_all(dir)?;
+        }
+        Ok(())
     }
 
     pub fn config_file(&self) -> PathBuf {
@@ -89,4 +105,8 @@ impl Paths {
     pub fn root(&self) -> &Path {
         &self.root
     }
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/var/empty"))
 }
