@@ -67,10 +67,33 @@ pub async fn mem(app: &App) -> Result<i32> {
     Ok(0)
 }
 
-/// `kadeh mcp`: MCP over stdin/stdout. Stdout is the protocol, so logs go to stderr only.
-pub async fn mcp(app: &App) -> Result<i32> {
+/// `kadeh mcp`: MCP over stdin/stdout (stdout is the protocol, so logs go to stderr only),
+/// over HTTP with `--http`, or connection info with `--info`.
+pub async fn mcp(app: &App, args: crate::cli::McpArgs) -> Result<i32> {
+    let token_file = app.paths.run_dir().join("mcp.token");
+    if args.info {
+        let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "kadeh".into());
+        let status = match app.call(kadeh_proto::Request::Status).await {
+            Ok(kadeh_proto::Reply::Status(s)) => s.mcp_url,
+            _ => None,
+        };
+        println!("stdio      {exe} mcp");
+        println!("claude     claude mcp add kadeh -- {exe} mcp");
+        println!("http       {}", status.as_deref().unwrap_or("(service not running or MCP disabled)"));
+        println!("token      {} (send as `Authorization: Bearer <token>`)", token_file.display());
+        return Ok(0);
+    }
     app.ensure_service().await?;
     let backend: Arc<dyn Backend> = Arc::new(Client::new(app.paths.socket()));
-    kadeh_mcp::serve_stdio(backend).await?;
+    match args.http {
+        Some(addr) => {
+            eprintln!("MCP over HTTP at http://{addr}/mcp (token: {}); Ctrl-C stops", token_file.display());
+            let stop = async {
+                let _ = tokio::signal::ctrl_c().await;
+            };
+            kadeh_mcp::serve_http(backend, addr, token_file, stop).await?;
+        }
+        None => kadeh_mcp::serve_stdio(backend).await?,
+    }
     Ok(0)
 }

@@ -3,7 +3,8 @@ name = "kadeh-service"
 description = "kadeh background service: process supervisor, debugging, socket API, MCP endpoint"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
+publish.workspace = true
 
 [dependencies]
 kadeh-proto.workspace = true

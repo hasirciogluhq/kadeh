@@ -3,7 +3,8 @@ name = "kadeh-cli"
 description = "kadeh: run Windows games on macOS with Wine and D3DMetal, in sandboxed bottles"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
+publish.workspace = true
 
 [[bin]]
 name = "kadeh"

@@ -88,11 +88,30 @@ pub enum Command {
     #[command(subcommand)]
     Service(ServiceCmd),
 
-    /// Run the MCP server over stdio, for agents.
-    Mcp,
+    /// Run an MCP server for agents: over stdio (default) or over HTTP with `--http`.
+    ///
+    /// The service also hosts MCP over HTTP at http://127.0.0.1:7457/mcp by default.
+    /// Register the stdio server with Claude Code: `claude mcp add kadeh -- kadeh mcp`.
+    Mcp(McpArgs),
 
     /// Shell completion: print the registration line or install it.
     Completions(CompletionsArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    /// Serve MCP over stdin/stdout (the default).
+    #[arg(long, conflicts_with_all = ["http", "info"])]
+    pub stdio: bool,
+
+    /// Serve MCP over HTTP at http://ADDR/mcp in the foreground (default ADDR 127.0.0.1:7458,
+    /// next to the service's own endpoint on 7457). Needs the bearer token from `--info`.
+    #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = "127.0.0.1:7458")]
+    pub http: Option<SocketAddr>,
+
+    /// Print how to connect: the stdio command, the service's HTTP URL and the token file.
+    #[arg(long, conflicts_with = "http")]
+    pub info: bool,
 }
 
 // ---------------------------------------------------------------------------

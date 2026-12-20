@@ -133,12 +133,13 @@ fn start_mcp(dispatcher: &Dispatcher, addr: SocketAddr, token_file: PathBuf) {
     let stop = server::wait_flag(dispatcher.inner.shutdown.subscribe());
     let mut handle = tokio::spawn(async move { kadeh_mcp::serve_http(backend, addr, token_file, stop).await });
     let url = format!("http://{addr}/mcp");
+    // Reported right away so `Status` right after start shows it; cleared if serving fails.
+    dispatcher.set_mcp_url(Some(url.clone()));
     let d = dispatcher.clone();
     tokio::spawn(async move {
         match tokio::time::timeout(Duration::from_millis(500), &mut handle).await {
             Err(_) => {
                 tracing::info!(url = %url, "MCP endpoint up");
-                d.set_mcp_url(Some(url));
                 let res = handle.await;
                 report_mcp_end(res, &d);
             }

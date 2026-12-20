@@ -25,7 +25,7 @@ fn main() {
     }
     // The service configures its own logging. For everything else, client tracing goes to stderr.
     let is_service = matches!(cli.command, Command::Service(cli::ServiceCmd::Run(_)));
-    if !is_service && (cli.verbose > 0 || matches!(cli.command, Command::Mcp)) {
+    if !is_service && (cli.verbose > 0 || matches!(cli.command, Command::Mcp(_))) {
         init_tracing(cli.verbose);
     }
     let json = cli.json;
@@ -59,7 +59,7 @@ async fn dispatch(app: &App, command: Command) -> Result<i32> {
         Command::Mem => cmd::misc::mem(app).await,
         Command::Svc(c) => cmd::svc::svc(app, c).await,
         Command::Service(c) => cmd::service::service(app, c).await,
-        Command::Mcp => cmd::misc::mcp(app).await,
+        Command::Mcp(a) => cmd::misc::mcp(app, a).await,
         Command::Completions(_) => Ok(0),
     }
 }
