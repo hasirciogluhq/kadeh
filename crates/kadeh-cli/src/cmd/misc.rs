@@ -1,0 +1,76 @@
+//! doctor, mem, mcp.
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use kadeh_proto::{Backend, Client, MemoryPressure, Reply, Request};
+
+use super::{print_json, unexpected};
+use crate::app::App;
+use crate::out;
+
+pub async fn doctor(app: &App) -> Result<i32> {
+    let reply = app.call(Request::Doctor).await?;
+    if app.json {
+        print_json(&reply)?;
+    }
+    let Reply::Doctor(report) = reply else { return Err(unexpected(&reply)) };
+    if !app.json {
+        let rows: Vec<Vec<String>> = report
+            .checks
+            .iter()
+            .map(|c| {
+                let mut detail = c.detail.clone();
+                if let Some(hint) = &c.hint {
+                    detail = format!("{detail}\n{} {hint}", out::dim("->"));
+                }
+                vec![out::check_status(c.status), out::bold(&c.name), detail]
+            })
+            .collect();
+        print!("{}", out::table(&["STATUS", "CHECK", "DETAIL"], &rows));
+    }
+    let failed = report.checks.iter().any(|c| c.status == kadeh_proto::CheckStatus::Fail);
+    Ok(if failed { 1 } else { 0 })
+}
+
+pub async fn mem(app: &App) -> Result<i32> {
+    let reply = app.call(Request::Memory).await?;
+    if app.json {
+        print_json(&reply)?;
+        return Ok(0);
+    }
+    let Reply::Memory(m) = reply else { return Err(unexpected(&reply)) };
+    let pressure = match m.pressure {
+        MemoryPressure::Normal => out::green("normal"),
+        MemoryPressure::Warn => out::yellow("warn"),
+        MemoryPressure::Critical => out::red("critical"),
+    };
+    println!("total      {}", out::bytes(m.total_bytes));
+    println!("free       {}%", m.free_percent);
+    println!("pressure   {pressure}");
+    println!("swap used  {}", out::bytes(m.swap_used_bytes));
+    println!();
+    let rows: Vec<Vec<String>> = m
+        .top
+        .iter()
+        .map(|p| {
+            vec![
+                p.pid.to_string(),
+                p.name.clone(),
+                p.bottle.clone().unwrap_or_else(|| "-".into()),
+                p.process_id.map(|i| i.to_string()).unwrap_or_else(|| "-".into()),
+                out::bytes(p.rss_bytes),
+            ]
+        })
+        .collect();
+    print!("{}", out::table(&["PID", "PROCESS", "BOTTLE", "ID", "RSS"], &rows));
+    Ok(0)
+}
+
+/// `kadeh mcp`: MCP over stdin/stdout. Stdout is the protocol, so logs go to stderr only.
+pub async fn mcp(app: &App) -> Result<i32> {
+    app.ensure_service().await?;
+    let backend: Arc<dyn Backend> = Arc::new(Client::new(app.paths.socket()));
+    kadeh_mcp::serve_stdio(backend).await?;
+    Ok(0)
+}

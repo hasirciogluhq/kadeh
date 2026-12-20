@@ -13,3 +13,11 @@ serde_json.workspace = true
 schemars.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+rmcp = { workspace = true, features = ["server", "macros", "transport-io", "transport-streamable-http-server", "schemars"] }
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json"] }
+tokio-util = "0.7"
+regex = "1"
+async-trait.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
