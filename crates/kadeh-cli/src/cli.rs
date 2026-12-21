@@ -260,7 +260,7 @@ pub enum BottleCmd {
         )]
         pairs: Vec<String>,
     },
-    /// Show a host folder as a Wine drive, e.g. `kadeh bottle mount cs2 D: ~/SteamLibrary`.
+    /// Show a host folder as a Wine drive, e.g. `kadeh bottle mount games D: ~/SteamLibrary`.
     /// Only that folder becomes visible (read/write) to the sandboxed bottle.
     Mount {
         /// Bottle name.
@@ -460,7 +460,7 @@ pub struct InputArgs {
     /// Bottle to run kadeh-probe in. Not with --external.
     #[arg(value_name = "BOTTLE", add = ArgValueCandidates::new(complete::bottle_names))]
     pub bottle: Option<String>,
-    /// Run the probe through this command instead of a bottle, e.g. "<launcher> --bottle cs2".
+    /// Run the probe through this command instead of a bottle, e.g. "<launcher> --bottle mybottle".
     /// The probe's Z: path is appended.
     #[arg(long, value_name = "CMD")]
     pub external: Option<String>,
@@ -682,8 +682,9 @@ impl From<ChannelArg> for WineChannel {
 pub enum ProfileArg {
     /// Plain app: wined3d, sandbox on.
     Default,
-    /// Counter-Strike 2 through Steam: d3dmetal, avx, network on, debug off.
-    Cs2,
+    /// Games tuned for low latency: d3dmetal, avx, network on, debug off.
+    #[value(alias = "cs2")]
+    Game,
     /// Steam client and generic DX11/12 games: d3dmetal, avx, network on.
     Steam,
     /// Untrusted exe: sandbox on, network off.
@@ -694,7 +695,7 @@ impl From<ProfileArg> for Profile {
     fn from(p: ProfileArg) -> Self {
         match p {
             ProfileArg::Default => Profile::Default,
-            ProfileArg::Cs2 => Profile::Cs2,
+            ProfileArg::Game => Profile::Game,
             ProfileArg::Steam => Profile::Steam,
             ProfileArg::Untrusted => Profile::Untrusted,
         }

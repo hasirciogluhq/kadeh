@@ -42,7 +42,7 @@ pub fn profile_config(profile: Profile) -> BottleConfig {
     let base = BottleConfig { profile: Some(profile), ..BottleConfig::default() };
     match profile {
         Profile::Default => base,
-        Profile::Cs2 | Profile::Steam => BottleConfig {
+        Profile::Game | Profile::Steam => BottleConfig {
             graphics: Graphics::D3dmetal,
             avx: true,
             debug: DebugPreset::Off,
@@ -405,7 +405,7 @@ mod tests {
 
     #[test]
     fn profiles_have_expected_defaults() {
-        let cs2 = profile_config(Profile::Cs2);
+        let cs2 = profile_config(Profile::Game);
         assert_eq!(cs2.graphics, Graphics::D3dmetal);
         assert!(cs2.avx);
         assert_eq!(cs2.debug, DebugPreset::Off);

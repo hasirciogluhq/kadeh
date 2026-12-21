@@ -94,7 +94,7 @@ unpack_timeout_secs = 1800
 template_timeout_secs = 600
 
 # Optional overrides of the built-in profile defaults. Any bottle setting works.
-# Profiles: default, cs2, steam, untrusted.
-# [profiles.cs2]
+# Profiles: default, game, steam, untrusted.
+# [profiles.game]
 # memory_policy = "warn"
 # debug = "crash"

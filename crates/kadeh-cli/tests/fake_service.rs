@@ -16,7 +16,7 @@ fn bottle(name: &str) -> BottleInfo {
         path: PathBuf::from("/fake/bottles").join(name),
         config: BottleConfig {
             runtime: "devel-11".into(),
-            profile: Some(Profile::Cs2),
+            profile: Some(Profile::Game),
             graphics: Graphics::D3dmetal,
             ..Default::default()
         },

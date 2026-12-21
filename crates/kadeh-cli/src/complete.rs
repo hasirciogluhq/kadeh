@@ -107,7 +107,7 @@ const KEYS: &[(&str, &str)] = &[
     ("retina=", "Mac driver RetinaMode: true or false"),
     ("debug=", "default WINEDEBUG preset"),
     ("runtime=", "runtime name"),
-    ("profile=", "profile: default, cs2, steam or untrusted"),
+    ("profile=", "profile: default, game, steam or untrusted"),
     ("memory_limit_mb=", "soft RSS limit for the whole bottle, in MB"),
     ("memory_policy=", "warn or kill_helpers"),
     ("kill_first=", "comma-separated exe names killed first under memory pressure"),
@@ -152,7 +152,7 @@ fn values_for(key: &str) -> Vec<(String, String)> {
         ]),
         "profile" => fixed(&[
             ("default", "plain app"),
-            ("cs2", "Counter-Strike 2 through Steam"),
+            ("game", "games tuned for low latency"),
             ("steam", "Steam client and DX11/12 games"),
             ("untrusted", "sandbox on, network off"),
         ]),

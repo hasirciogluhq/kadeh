@@ -223,7 +223,7 @@ pub fn profile_name(p: Option<Profile>) -> &'static str {
     match p {
         None => "-",
         Some(Profile::Default) => "default",
-        Some(Profile::Cs2) => "cs2",
+        Some(Profile::Game) => "game",
         Some(Profile::Steam) => "steam",
         Some(Profile::Untrusted) => "untrusted",
     }

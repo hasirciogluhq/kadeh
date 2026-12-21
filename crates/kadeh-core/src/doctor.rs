@@ -16,9 +16,9 @@ use crate::util;
 use crate::{Paths, Result};
 
 const CMD_TIMEOUT: Duration = Duration::from_secs(15);
-/// Below this much free space on the kadeh volume the doctor warns (a CS2 install is ~40 GB).
-const DISK_WARN_BYTES: u64 = 40 << 30;
-const DISK_FAIL_BYTES: u64 = 10 << 30;
+/// Below this much free space on the kadeh volume the doctor warns.
+const DISK_WARN_BYTES: u64 = 20 << 30;
+const DISK_FAIL_BYTES: u64 = 5 << 30;
 
 pub fn run(paths: &Paths) -> DoctorReport {
     let (config_check, gptk_app) = config_check(paths);
@@ -199,9 +199,9 @@ fn disk_check(paths: &Paths) -> Check {
             let gb = free as f64 / (1u64 << 30) as f64;
             let detail = format!("{gb:.1} GB free on the kadeh volume");
             if free < DISK_FAIL_BYTES {
-                check("disk-space", CheckStatus::Fail, detail, Some("free disk space; a CS2 install needs ~40 GB"))
+                check("disk-space", CheckStatus::Fail, detail, Some("free disk space: runtimes, prefixes and installs need room"))
             } else if free < DISK_WARN_BYTES {
-                check("disk-space", CheckStatus::Warn, detail, Some("a CS2 install needs ~40 GB"))
+                check("disk-space", CheckStatus::Warn, detail, Some("low free space: large installs may not fit"))
             } else {
                 check("disk-space", CheckStatus::Ok, detail, None)
             }

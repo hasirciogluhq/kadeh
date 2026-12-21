@@ -489,8 +489,10 @@ impl Default for BottleConfig {
 pub enum Profile {
     /// Plain app: wined3d, sandbox on.
     Default,
-    /// Counter-Strike 2 through Steam: d3dmetal, avx, network on, debug off.
-    Cs2,
+    /// Games tuned for low latency: d3dmetal, avx, network on, debug off.
+    /// `cs2` is the old name, still accepted in bottle.toml and config.toml.
+    #[serde(alias = "cs2")]
+    Game,
     /// Steam client and generic DX11/12 games: d3dmetal, avx, network on.
     Steam,
     /// Untrusted exe: sandbox on, network off.

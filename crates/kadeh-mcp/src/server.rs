@@ -81,7 +81,7 @@ pub struct GptkImportParams {
 pub struct BottleCreateParams {
     /// New bottle name.
     pub name: String,
-    /// Profile: `default`, `cs2`, `steam` or `untrusted`.
+    /// Profile: `default`, `game`, `steam` or `untrusted`.
     #[serde(default)]
     pub profile: Option<String>,
     /// Runtime to clone the template from. Default: the default runtime.
@@ -308,7 +308,7 @@ impl KadehServer {
         self.send(Request::BottleList).await
     }
 
-    #[tool(description = "Create a bottle from a runtime's clean template prefix. Pick a profile: cs2 for Counter-Strike 2 through Steam, steam for the Steam client, untrusted for unknown executables.")]
+    #[tool(description = "Create a bottle from a runtime's clean template prefix. Pick a profile: game for games tuned for low latency, steam for the Steam client, untrusted for unknown executables.")]
     async fn bottle_create(&self, Parameters(p): Parameters<BottleCreateParams>) -> CallToolResult {
         let profile = match p.profile.as_deref().map(parse_profile).transpose() {
             Ok(profile) => profile,
@@ -528,8 +528,8 @@ impl ServerHandler for KadehServer {
     }
 }
 
-const INSTRUCTIONS: &str = "kadeh runs Windows programs (Steam, Counter-Strike 2) on macOS with Wine in sandboxed bottles. \
-Typical flow: doctor, then bottle_create with profile cs2, then run, then logs or wait_for_log to watch it, \
+const INSTRUCTIONS: &str = "kadeh runs Windows programs and games on macOS with Wine in sandboxed bottles. \
+Typical flow: doctor, then bottle_create with a profile, then run, then logs or wait_for_log to watch it, \
 and diagnose or sandbox_violations when it fails. run never blocks on the program.";
 
 // ---------------------------------------------------------------------------
@@ -568,11 +568,12 @@ fn api_error(e: &ApiError) -> CallToolResult {
 fn parse_profile(s: &str) -> Result<Profile, ApiError> {
     match s {
         "default" => Ok(Profile::Default),
-        "cs2" => Ok(Profile::Cs2),
+        // `cs2` is the old name of `game`.
+        "game" | "cs2" => Ok(Profile::Game),
         "steam" => Ok(Profile::Steam),
         "untrusted" => Ok(Profile::Untrusted),
         other => Err(ApiError::new(ErrorCode::InvalidArgument, format!("unknown profile `{other}`"))
-            .with_hint("use default, cs2, steam or untrusted")),
+            .with_hint("use default, game, steam or untrusted")),
     }
 }
 

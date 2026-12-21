@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("GPTK {} d3dmetal={} in {:.1}s", gp.name, gp.d3dmetal, t.elapsed().as_secs_f64());
 
     let t = Instant::now();
-    let b = bottle::create(&paths, "cs2", Some(Profile::Cs2), None, &progress)?;
+    let b = bottle::create(&paths, "cs2", Some(Profile::Game), None, &progress)?;
     println!(
         "BOTTLE {} runtime={} graphics={:?} size={:?} create in {:.1}s",
         b.name,

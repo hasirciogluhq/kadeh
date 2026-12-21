@@ -221,7 +221,9 @@ impl Config {
     pub fn profile_config(&self, profile: Profile) -> Result<BottleConfig> {
         let base = bottle::profile_config(profile);
         let name = profile_name(profile);
-        let Some(overrides) = self.profiles.get(name) else { return Ok(base) };
+        // `[profiles.cs2]` is the old name of `[profiles.game]`.
+        let legacy = (profile == Profile::Game).then(|| self.profiles.get("cs2")).flatten();
+        let Some(overrides) = self.profiles.get(name).or(legacy) else { return Ok(base) };
         let mut table = toml::Table::try_from(&base).map_err(|e| Error::Other(e.into()))?;
         for (key, value) in overrides {
             table.insert(key.clone(), value.clone());
@@ -290,7 +292,7 @@ impl Config {
         }
         for (name, overrides) in &self.profiles {
             let profile = profile_from_name(name)
-                .ok_or_else(|| format!("profiles.{name}: unknown profile (use default, cs2, steam or untrusted)"))?;
+                .ok_or_else(|| format!("profiles.{name}: unknown profile (use default, game, steam or untrusted)"))?;
             let base = toml::Table::try_from(bottle::profile_config(profile)).map_err(|e| e.to_string())?;
             if let Some(key) = overrides.keys().find(|k| !base.contains_key(*k)) {
                 return Err(format!("profiles.{name}.{key}: not a bottle setting"));
@@ -633,7 +635,7 @@ fn check_level(spec: &str) -> std::result::Result<(), String> {
 fn profile_name(profile: Profile) -> &'static str {
     match profile {
         Profile::Default => "default",
-        Profile::Cs2 => "cs2",
+        Profile::Game => "game",
         Profile::Steam => "steam",
         Profile::Untrusted => "untrusted",
     }
@@ -642,7 +644,8 @@ fn profile_name(profile: Profile) -> &'static str {
 fn profile_from_name(name: &str) -> Option<Profile> {
     match name {
         "default" => Some(Profile::Default),
-        "cs2" => Some(Profile::Cs2),
+        // `cs2` is the old name of `game`.
+        "game" | "cs2" => Some(Profile::Game),
         "steam" => Some(Profile::Steam),
         "untrusted" => Some(Profile::Untrusted),
         _ => None,
@@ -885,11 +888,12 @@ mod tests {
         let paths = temp_paths("profiles");
         write_file(&paths, "[profiles.cs2]\nmemory_policy = \"warn\"\nkill_first = []\n");
         let cfg = Config::read_file(&paths).unwrap();
-        let cs2 = cfg.profile_config(Profile::Cs2).unwrap();
-        assert_eq!(cs2.memory_policy, kadeh_proto::MemoryPolicy::Warn);
-        assert!(cs2.kill_first.is_empty());
-        assert!(cs2.avx, "untouched fields keep the built-in value");
-        assert_eq!(Config::default().profile_config(Profile::Cs2).unwrap(), bottle::profile_config(Profile::Cs2));
+        // The old profile name `cs2` still selects `game`.
+        let game = cfg.profile_config(Profile::Game).unwrap();
+        assert_eq!(game.memory_policy, kadeh_proto::MemoryPolicy::Warn);
+        assert!(game.kill_first.is_empty());
+        assert!(game.avx, "untouched fields keep the built-in value");
+        assert_eq!(Config::default().profile_config(Profile::Game).unwrap(), bottle::profile_config(Profile::Game));
         let _ = std::fs::remove_dir_all(paths.root());
     }
 
