@@ -63,8 +63,17 @@ pub(crate) fn runtime_env(rt: &Runtime, home: &Path) -> BTreeMap<String, String>
     env.insert("PATH".into(), format!("/usr/bin:/bin:/usr/sbin:/sbin:{}", rt.root.join("bin").display()));
     env.insert(
         "DYLD_FALLBACK_LIBRARY_PATH".into(),
-        format!("{}:{}", rt.root.join("lib/external").display(), rt.root.join("lib").display()),
+        format!(
+            "{}:{}:{}",
+            rt.root.join("lib/external").display(),
+            rt.root.join("lib").display(),
+            rt.root.join("lib64").display()
+        ),
     );
+    // A vendor Wine build finds its support files (D3DMetal in lib64/apple_gptk and others) from CX_ROOT.
+    if rt.root.join("bin/wineloader").is_file() {
+        env.insert("CX_ROOT".into(), rt.root.display().to_string());
+    }
     env.insert("LANG".into(), "en_US.UTF-8".into());
     env.insert("HOME".into(), home.display().to_string());
     env

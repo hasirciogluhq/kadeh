@@ -27,7 +27,8 @@ pub const GPTK_APP: &str = "/Applications/Game Porting Toolkit.app";
 pub struct Runtime {
     pub name: String,
     pub root: PathBuf,
-    /// `bin/wine` (wine ≥ 9 wow64 builds) or `bin/wine64` (older builds such as GPTK 7.7).
+    /// `bin/wineloader` (A vendor Wine build), `bin/wine` (wine ≥ 9 wow64 builds) or
+    /// `bin/wine64` (older builds such as GPTK 7.7).
     pub wine: PathBuf,
     pub wineserver: PathBuf,
     pub d3dmetal: bool,
@@ -46,7 +47,11 @@ struct Marker {
 
 fn load(paths: &Paths, name: &str) -> Option<Runtime> {
     let root = paths.runtime(name);
-    let wine = if root.join("bin/wine").is_file() {
+    // A vendor tree: `bin/wine` is a Perl wrapper that needs its own bottle;
+    // `bin/wineloader` is the real loader.
+    let wine = if root.join("bin/wineloader").is_file() {
+        root.join("bin/wineloader")
+    } else if root.join("bin/wine").is_file() {
         root.join("bin/wine")
     } else if root.join("bin/wine64").is_file() {
         root.join("bin/wine64")
