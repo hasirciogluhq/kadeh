@@ -17,7 +17,6 @@ use crate::supervisor::{self, Inner, Spawn};
 pub const SERVICES_EXE: &str = r"C:\windows\system32\services.exe";
 /// `sc.exe` "service does not exist / not active" codes that a stop may report harmlessly.
 const ERROR_SERVICE_NOT_ACTIVE: &str = "1062";
-const SC_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) async fn list(inner: &Arc<Inner>, bottle: &str) -> Result<Vec<WinService>, ApiError> {
     let args = blocking(|| Ok(kadeh_core::winsvc::list_args())).await?;
@@ -60,7 +59,8 @@ async fn run_sc(inner: &Arc<Inner>, bottle: &str, args: &[String], tolerate_inac
         keepalive: false,
         trace: false,
     };
-    let info = supervisor::run_and_wait(inner, spawn, SC_TIMEOUT).await?;
+    let timeout = Duration::from_secs(inner.config.processes.sc_timeout_secs);
+    let info = supervisor::run_and_wait(inner, spawn, timeout).await?;
     let stdout = fs::read_to_string(dir.join("stdout.log")).unwrap_or_default();
     let stderr = fs::read_to_string(dir.join("stderr.log")).unwrap_or_default();
     match info.state {

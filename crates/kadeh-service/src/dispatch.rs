@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use kadeh_core::config::Config;
 use kadeh_core::{bottle, runtime, Paths};
 use kadeh_proto::{
     ApiError, BottleInfo, Backend, DebugOptions, ErrorCode, Event, KillTarget, LogStreamSel, MemoryStatus, Reply,
@@ -17,15 +18,6 @@ use tokio::sync::{broadcast, mpsc};
 use crate::supervisor::{self, Inner, Spawn};
 use crate::{bundle, diagnose, memory, monitor, services, session};
 
-/// Lines returned by `Logs` when the request has no `tail`.
-pub const DEFAULT_TAIL: usize = 1000;
-/// Lines of backfill for `Logs { follow }` when the request has no `tail`.
-const DEFAULT_FOLLOW_BACKFILL: usize = 100;
-/// Top host processes returned by `Memory`.
-const TOP_PROCESSES: usize = 20;
-/// Sandbox violations returned when the request has no `limit`.
-const DEFAULT_VIOLATIONS: usize = 200;
-
 /// The service's request handler and state holder. Cheap to clone.
 #[derive(Clone)]
 pub struct Dispatcher {
@@ -33,9 +25,25 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
-    /// State only: no tasks are spawned, so this works outside a runtime too.
+    /// State only: no tasks are spawned, so this works outside a runtime too. Reads
+    /// config.toml; a file that does not load falls back to the defaults (`serve` refuses to
+    /// start on such a file instead).
     pub fn new(paths: Paths) -> Self {
-        Self { inner: Inner::new(paths) }
+        let config = Config::load(&paths).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "config.toml does not load; using the defaults");
+            Config::default()
+        });
+        Self::with_config(paths, config)
+    }
+
+    /// Like [`Dispatcher::new`] with a configuration that is already loaded.
+    pub fn with_config(paths: Paths, config: Config) -> Self {
+        Self { inner: Inner::new(paths, config) }
+    }
+
+    /// The configuration this dispatcher runs with.
+    pub fn config(&self) -> &Config {
+        &self.inner.config
     }
 
     /// Re-adopt surviving processes and start the monitor loops. Returns the number of
@@ -67,8 +75,9 @@ impl Dispatcher {
     pub fn drop_caches(&self) {
         {
             let mut st = self.inner.state_lock();
+            let keep = self.inner.config.memory.critical_ring_lines;
             for m in st.procs.values_mut() {
-                while m.ring.len() > 100 {
+                while m.ring.len() > keep {
                     m.ring.pop_front();
                 }
                 m.ring.shrink_to_fit();
@@ -190,8 +199,9 @@ impl Dispatcher {
             }
             Request::Logs { id, stream, tail, grep, follow: false } => {
                 let dir = self.session_dir(id)?;
+                let default_tail = inner.config.processes.logs_default_tail;
                 let lines = blocking(move || {
-                    session::read_logs(&dir, stream, tail.unwrap_or(DEFAULT_TAIL), grep.as_deref())
+                    session::read_logs(&dir, stream, tail.unwrap_or(default_tail), grep.as_deref())
                         .map_err(kadeh_core::Error::from)
                 })
                 .await?;
@@ -203,7 +213,7 @@ impl Dispatcher {
             )
             .with_hint("use Backend::stream for Logs { follow: true } and Events")),
             Request::SandboxViolations { id, bottle, limit } => {
-                let list = self.violations(id, bottle, limit.unwrap_or(DEFAULT_VIOLATIONS)).await;
+                let list = self.violations(id, bottle, limit.unwrap_or(inner.config.processes.violations_default)).await;
                 Ok(Reply::SandboxViolations(list))
             }
             Request::DebugBundle { id } => {
@@ -330,10 +340,10 @@ impl Dispatcher {
 
     async fn memory(&self) -> Result<MemoryStatus, ApiError> {
         let sample = memory::sample().await.map_err(ApiError::internal)?;
-        let pressure = memory::pressure_for(sample.free_percent);
+        let pressure = self.inner.config.memory.pressure_for(sample.free_percent);
         let mut top = self.inner.state_lock().host.clone();
         top.sort_by_key(|h| std::cmp::Reverse(h.rss_bytes));
-        top.truncate(TOP_PROCESSES);
+        top.truncate(self.inner.config.processes.top_processes);
         self.inner.state_lock().pressure = Some(pressure);
         Ok(MemoryStatus {
             total_bytes: sample.total_bytes,
@@ -359,7 +369,7 @@ impl Dispatcher {
             (sel == LogStreamSel::Both || line.stream == sel)
                 && needle.as_ref().is_none_or(|n| line.line.to_lowercase().contains(n))
         };
-        let backfill_n = tail.unwrap_or(DEFAULT_FOLLOW_BACKFILL);
+        let backfill_n = tail.unwrap_or(self.inner.config.processes.follow_backfill);
         let (backfill, mut rx, running) = {
             let st = self.inner.state_lock();
             match st.procs.get(&id) {
@@ -542,7 +552,7 @@ async fn run(
         program: program.to_string(),
         args: args.to_vec(),
         keepalive: false,
-        trace: debug.sandbox_trace,
+        trace: debug.sandbox_trace || inner.config.sandbox.trace_by_default,
     };
     let info = supervisor::launch(inner, spawn).await?;
     Ok(Reply::Process(info))

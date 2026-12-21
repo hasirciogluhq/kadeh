@@ -37,6 +37,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use kadeh_core::config::Config;
 use kadeh_core::Paths;
 use kadeh_proto::Backend;
 use tokio::signal::unix::{signal, SignalKind};
@@ -46,24 +47,41 @@ pub use dispatch::Dispatcher;
 #[derive(Debug, Clone)]
 pub struct ServiceOptions {
     pub paths: Paths,
-    /// MCP HTTP address; `None` disables the endpoint.
+    /// MCP HTTP address; `None` disables the endpoint. See [`resolve_mcp_addr`].
     pub mcp_addr: Option<SocketAddr>,
     /// Also log to stderr (foreground runs).
     pub log_to_stderr: bool,
 }
 
+/// The MCP address `kadeh service run` binds. `disabled` (`--no-mcp`) wins, then an explicit
+/// address (`--mcp-addr`), then `[mcp]` in config.toml (`enabled`, `addr`).
+pub fn resolve_mcp_addr(config: &Config, flag: Option<SocketAddr>, disabled: bool) -> Option<SocketAddr> {
+    if disabled {
+        None
+    } else if flag.is_some() {
+        flag
+    } else if config.mcp.enabled {
+        Some(config.mcp.addr)
+    } else {
+        None
+    }
+}
+
 /// Run the service in the foreground until `Shutdown`, SIGINT or SIGTERM.
-/// Fails if another instance already answers on the socket.
+/// Fails if another instance already answers on the socket, or if config.toml does not load.
 pub async fn serve(opts: ServiceOptions) -> anyhow::Result<()> {
     let paths = opts.paths.clone();
+    // Load before anything is created or bound: a broken config.toml stops the start cleanly.
+    let config = Config::load(&paths)?;
     for dir in [paths.root().to_path_buf(), paths.run_dir(), paths.logs(), paths.sessions()] {
         fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     }
-    logging::init(&paths, opts.log_to_stderr);
+    logging::init(&paths, &config, opts.log_to_stderr);
 
     // A hung service accepts but never answers; that counts as "nothing answers".
     let probe = kadeh_proto::Client::new(paths.socket());
-    if matches!(tokio::time::timeout(Duration::from_secs(3), probe.is_up()).await, Ok(true)) {
+    let ping_timeout = Duration::from_secs(config.watchdog.ping_timeout_secs);
+    if matches!(tokio::time::timeout(ping_timeout, probe.is_up()).await, Ok(true)) {
         anyhow::bail!("kadeh service already answers on {}", paths.socket().display());
     }
     let _ = fs::remove_file(paths.socket());
@@ -72,7 +90,7 @@ pub async fn serve(opts: ServiceOptions) -> anyhow::Result<()> {
     fs::set_permissions(paths.socket(), fs::Permissions::from_mode(0o600))?;
     fs::write(paths.pid_file(), std::process::id().to_string())?;
 
-    let dispatcher = Dispatcher::new(paths.clone());
+    let dispatcher = Dispatcher::with_config(paths.clone(), config.clone());
     let adopted = dispatcher.start().await;
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
@@ -86,7 +104,7 @@ pub async fn serve(opts: ServiceOptions) -> anyhow::Result<()> {
         tokio::spawn(async move { services::resume_keep_alive(&inner).await });
     }
     if let Some(addr) = opts.mcp_addr {
-        start_mcp(&dispatcher, addr, paths.run_dir().join("mcp.token"));
+        start_mcp(&dispatcher, addr, config.mcp_token_file(&paths));
     }
 
     let accept = tokio::spawn(server::accept_loop(listener, dispatcher.clone(), dispatcher.inner.shutdown.subscribe()));
@@ -191,13 +209,14 @@ pub fn launchd_uninstall() -> anyhow::Result<()> {
     launchd::uninstall_from(&dir, true)
 }
 
-/// LaunchAgent label of the watchdog, which runs `<exe> service watchdog` every 30 s
-/// (`StartInterval`), separate from the service process.
+/// LaunchAgent label of the watchdog, which runs `<exe> service watchdog` every
+/// `watchdog.interval_secs` (`StartInterval`), separate from the service process.
 pub const WATCHDOG_LABEL: &str = "dev.kadeh.watchdog";
 
-/// Contents of the watchdog plist.
-pub fn watchdog_plist(exe: &Path, paths: &Paths) -> String {
-    launchd::watchdog_plist(exe, paths)
+/// Contents of the watchdog plist, with the interval from config.toml.
+pub fn watchdog_plist(exe: &Path, paths: &Paths) -> anyhow::Result<String> {
+    let config = Config::load(paths)?;
+    Ok(launchd::watchdog_plist(exe, paths, config.watchdog.interval_secs))
 }
 
 /// What one watchdog pass saw and did.

@@ -70,7 +70,7 @@ pub async fn mem(app: &App) -> Result<i32> {
 /// `kadeh mcp`: MCP over stdin/stdout (stdout is the protocol, so logs go to stderr only),
 /// over HTTP with `--http`, or connection info with `--info`.
 pub async fn mcp(app: &App, args: crate::cli::McpArgs) -> Result<i32> {
-    let token_file = app.paths.run_dir().join("mcp.token");
+    let token_file = kadeh_core::config::Config::load(&app.paths)?.mcp_token_file(&app.paths);
     if args.info {
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "kadeh".into());
         let status = match app.call(kadeh_proto::Request::Status).await {

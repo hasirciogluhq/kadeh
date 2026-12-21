@@ -59,6 +59,7 @@ async fn dispatch(app: &App, command: Command) -> Result<i32> {
         Command::Mem => cmd::misc::mem(app).await,
         Command::Svc(c) => cmd::svc::svc(app, c).await,
         Command::Service(c) => cmd::service::service(app, c).await,
+        Command::Config(c) => cmd::config::run(app, c),
         Command::Mcp(a) => cmd::misc::mcp(app, a).await,
         Command::Completions(_) => Ok(0),
     }

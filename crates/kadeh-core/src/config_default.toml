@@ -1,0 +1,100 @@
+# kadeh configuration.
+#
+# Location: <KADEH_HOME>/config.toml (KADEH_HOME defaults to ~/Library/Application Support/kadeh).
+# Precedence for each key: command-line flag > KADEH_* environment variable > this file > default.
+# Keys you leave out take the default shown below. Unknown keys are errors.
+# Check the file with `kadeh config validate`. The service reads it at start: restart the service to apply.
+
+# Runtime for new bottles. Unset: the most recently installed runtime.
+# default_runtime = "<name>"
+
+[service]
+# Log level or directives, e.g. "info" or "info,kadeh_service=debug". Environment: KADEH_LOG.
+log_level = "info"
+# The service log is rotated to service.log.1 at start when it grows past this size.
+log_max_mb = 20
+
+[mcp]
+# Serve MCP over HTTP from the service.
+enabled = true
+# Address of the MCP HTTP endpoint (http://ADDR/mcp).
+addr = "127.0.0.1:7457"
+# Bearer token file. Empty: <KADEH_HOME>/run/mcp.token. Absolute path or ~/ path.
+token_file = ""
+
+[memory]
+# Free memory, in percent as macOS reports it, below which the pressure is "warn".
+warn_free_percent = 25
+# Below this the pressure is "critical": log buffers are trimmed and helpers are killed.
+critical_free_percent = 12
+# Seconds between memory samples.
+sample_interval_secs = 4
+# Helper processes killed per monitor pass under memory pressure (memory_policy = kill_helpers).
+kill_helpers_per_pass = 1
+# Log lines kept per process when memory turns critical or the service gets SIGUSR1.
+critical_ring_lines = 100
+
+[watchdog]
+# Seconds between watchdog passes (LaunchAgent StartInterval). Applied by `kadeh service install`.
+interval_secs = 30
+# Seconds to wait for the service to answer a ping.
+ping_timeout_secs = 3
+# Seconds to wait for the service to answer after a restart.
+start_wait_secs = 10
+# Seconds to wait for a killed service to exit.
+kill_wait_secs = 3
+# The watchdog restarts the service when its resident memory exceeds this many MB.
+service_rss_limit_mb = 512
+
+[processes]
+# Seconds between process-tree refreshes (RSS, children).
+tree_interval_secs = 2
+# Log lines kept per running process for live follow.
+ring_lines = 1000
+# Lines printed by `kadeh logs` when no --tail is given.
+logs_default_tail = 1000
+# Backfill lines printed by `kadeh logs -f` when no --tail is given.
+follow_backfill = 100
+# Host processes returned by `kadeh mem`.
+top_processes = 20
+# Sandbox violations returned when no limit is given.
+violations_default = 200
+# Restarts allowed within restart_window_secs for restart = on_failure.
+restart_max = 3
+restart_window_secs = 600
+# Seconds before a restart is started, so a crash loop does not spin.
+restart_delay_secs = 1
+# Seconds after SIGTERM before `wineserver -k`.
+term_grace_secs = 5
+# Seconds after `wineserver -k` before SIGKILL.
+wineserver_grace_secs = 3
+# Event buffer size per subscriber. Slow subscribers miss events beyond this.
+event_buffer = 4096
+# Seconds to wait for a Windows service control (sc.exe) command.
+sc_timeout_secs = 60
+
+[sandbox]
+# Extra host paths bottles may read, write or execute, e.g. ["/Volumes/Games"].
+extra_read = []
+extra_write = []
+extra_exec = []
+# Collect sandbox denials for every run (the same as `kadeh run --trace-sandbox`).
+trace_by_default = false
+
+[runtime]
+# GitHub repository that publishes Gcenx Wine builds.
+gcenx_repo = "Gcenx/macOS_Wine_builds"
+# Game Porting Toolkit app that provides D3DMetal.
+gptk_app = "/Applications/Game Porting Toolkit.app"
+# Seconds allowed for one runtime download.
+download_timeout_secs = 3600
+# Seconds allowed to unpack a runtime archive.
+unpack_timeout_secs = 1800
+# Seconds allowed for wineboot when building a template prefix.
+template_timeout_secs = 600
+
+# Optional overrides of the built-in profile defaults. Any bottle setting works.
+# Profiles: default, cs2, steam, untrusted.
+# [profiles.cs2]
+# memory_policy = "warn"
+# debug = "crash"

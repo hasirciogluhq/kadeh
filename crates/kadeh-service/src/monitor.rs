@@ -14,16 +14,16 @@ use crate::supervisor::{health, Inner, Owner, State};
 use crate::tree::{self, PsRow};
 use crate::util;
 
-const TREE_INTERVAL: Duration = Duration::from_secs(2);
-/// Trim the ring buffers to this many lines when memory becomes critical.
-const CRITICAL_RING_LINES: usize = 100;
 const META_REFRESH: Duration = Duration::from_secs(15);
 const MIB: u64 = 1024 * 1024;
 
-/// Start the periodic loop. Runs until the process exits.
+/// Start the periodic loop. Runs until the process exits. Periods come from `[processes]` and
+/// `[memory]` in config.toml.
 pub(crate) fn spawn(inner: Arc<Inner>) {
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(TREE_INTERVAL);
+        let tree_secs = inner.config.processes.tree_interval_secs.max(1);
+        let mut tick = tokio::time::interval(Duration::from_secs(tree_secs));
+        let samples_every = (inner.config.memory.sample_interval_secs / tree_secs).max(1);
         let mut n: u64 = 0;
         loop {
             tick.tick().await;
@@ -31,7 +31,7 @@ pub(crate) fn spawn(inner: Arc<Inner>) {
             if let Err(e) = refresh_tree(&inner).await {
                 tracing::debug!(error = %e, "process table unavailable");
             }
-            if n % (memory::SAMPLE_INTERVAL_SECS / TREE_INTERVAL.as_secs()).max(1) == 0 {
+            if n % samples_every == 0 {
                 sample_memory(&inner).await;
                 enforce(&inner);
             }
@@ -158,7 +158,7 @@ async fn sample_memory(inner: &Arc<Inner>) {
             return;
         }
     };
-    let pressure = memory::pressure_for(sample.free_percent);
+    let pressure = inner.config.memory.pressure_for(sample.free_percent);
     let mut events = Vec::new();
     {
         let mut st = inner.state_lock();
@@ -179,8 +179,9 @@ async fn sample_memory(inner: &Arc<Inner>) {
             ));
         }
         if pressure == MemoryPressure::Critical && prev != Some(MemoryPressure::Critical) {
+            let keep = inner.config.memory.critical_ring_lines;
             for m in st.procs.values_mut() {
-                while m.ring.len() > CRITICAL_RING_LINES {
+                while m.ring.len() > keep {
                     m.ring.pop_front();
                 }
                 m.ring.shrink_to_fit();
@@ -193,15 +194,18 @@ async fn sample_memory(inner: &Arc<Inner>) {
     }
 }
 
-/// Per-bottle memory limits and pressure response. Kills at most one helper per pass.
+/// Per-bottle memory limits and pressure response. Kills at most
+/// `memory.kill_helpers_per_pass` helpers per pass.
 pub(crate) fn enforce(inner: &Arc<Inner>) {
     let mut events = Vec::new();
     {
         let mut st = inner.state_lock();
         let critical = st.pressure == Some(MemoryPressure::Critical);
         let totals = bottle_totals(&st);
-        let roots: HashSet<u32> = st.procs.values().filter_map(|m| m.info.pid).collect();
+        let mut roots: HashSet<u32> = st.procs.values().filter_map(|m| m.info.pid).collect();
         let configs = bottle_configs(&st);
+        let per_pass = inner.config.memory.kill_helpers_per_pass;
+        let mut killed = 0;
         for (bottle, cfg) in configs {
             let total = totals.get(&bottle).copied().unwrap_or(0);
             let over = cfg.memory_limit_mb.is_some_and(|mb| total > mb * MIB);
@@ -213,7 +217,12 @@ pub(crate) fn enforce(inner: &Arc<Inner>) {
             if let Some(h) = victim {
                 let reason = if over { "bottle memory limit" } else { "critical memory pressure" };
                 kill_helper(&mut st, &h, reason, &mut events);
-                break;
+                // Excluded from the next pick of this pass: its pid is still in the snapshot.
+                roots.insert(h.pid);
+                killed += 1;
+                if killed >= per_pass {
+                    break;
+                }
             }
         }
     }

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use kadeh_proto::{BottleConfig, BottleInfo, DebugPreset, Graphics, MemoryPolicy, Profile, RestartPolicy};
 use serde::de::DeserializeOwned;
 
+use crate::config::Config;
 use crate::launch::wine_env;
 use crate::runtime::{self, Runtime};
 use crate::util;
@@ -71,12 +72,16 @@ pub fn build_template(paths: &Paths, runtime: &Runtime, progress: Progress) -> R
     let env = wine_env(runtime, &prefix, &home, &tmp, "-all", "mscoree,mshtml=");
     let mut log = String::new();
 
+    let boot_timeout = Duration::from_secs(Config::load(paths)?.runtime.template_timeout_secs);
     let boot = util::run(
         Command::new(&runtime.wine).args(["wineboot", "--init"]).env_clear().envs(&env).current_dir(&dir),
-        Duration::from_secs(600),
+        boot_timeout,
     );
     append_log(&mut log, "wineboot", &boot);
-    let server = util::run(Command::new(&runtime.wineserver).arg("-w").env_clear().envs(&env).current_dir(&dir), Duration::from_secs(120));
+    let server = util::run(
+        Command::new(&runtime.wineserver).arg("-w").env_clear().envs(&env).current_dir(&dir),
+        Duration::from_secs(120),
+    );
     if server.is_err() {
         let _ = Command::new(&runtime.wineserver).arg("-k").env_clear().envs(&env).status();
     }
@@ -186,14 +191,15 @@ pub fn create(
     if paths.bottle(name).exists() {
         return Err(Error::AlreadyExists(format!("bottle {name}")));
     }
-    let rt = pick_runtime(paths, profile, runtime_name, progress)?;
+    let global = Config::load(paths)?;
+    let rt = pick_runtime(paths, &global, profile, runtime_name, progress)?;
     if !runtime::has_template(paths, &rt.name) {
         progress(&format!("runtime {} has no template yet, building it", rt.name));
         build_template(paths, &rt, progress)?;
     }
 
     let mut config = match profile {
-        Some(p) => profile_config(p),
+        Some(p) => global.profile_config(p)?,
         None => BottleConfig::default(),
     };
     config.runtime = rt.name.clone();
@@ -213,13 +219,22 @@ pub fn create(
     info(paths, name)
 }
 
-fn pick_runtime(paths: &Paths, profile: Option<Profile>, requested: Option<&str>, progress: Progress) -> Result<Runtime> {
+fn pick_runtime(
+    paths: &Paths,
+    global: &Config,
+    profile: Option<Profile>,
+    requested: Option<&str>,
+    progress: Progress,
+) -> Result<Runtime> {
     if let Some(name) = requested {
         return runtime::resolve(paths, name);
     }
     let base = runtime::default_name(paths)?
         .ok_or_else(|| Error::NotFound("runtime: none installed (run `kadeh runtime install`)".into()))?;
-    let wants_d3dmetal = profile.map(|p| profile_config(p).graphics == Graphics::D3dmetal).unwrap_or(false);
+    let wants_d3dmetal = match profile {
+        Some(p) => global.profile_config(p)?.graphics == Graphics::D3dmetal,
+        None => false,
+    };
     let base_rt = runtime::resolve(paths, &base)?;
     if wants_d3dmetal && !base_rt.d3dmetal {
         let variant = format!("{base}-d3dmetal");

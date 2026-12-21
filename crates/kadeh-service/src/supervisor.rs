@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use kadeh_core::config::Config;
 use kadeh_core::launch::{self, LaunchPlan};
 use kadeh_core::Paths;
 use kadeh_proto::{
@@ -32,24 +33,14 @@ use crate::session::{self, SessionMeta};
 use crate::tree;
 use crate::util::{self, now};
 
-/// Lines kept per running process for `Logs { follow }` backfill.
-pub const RING_LINES: usize = 1000;
-/// Restart at most this many times within `RESTART_WINDOW_SECS` (RestartPolicy::OnFailure).
-pub const MAX_RESTARTS: usize = 3;
-pub const RESTART_WINDOW_SECS: i64 = 600;
-/// Delay before a restart, so a crash loop does not spin.
-pub const RESTART_DELAY: Duration = Duration::from_secs(1);
-/// SIGTERM grace before `wineserver -k`.
-pub const GRACE_TERM: Duration = Duration::from_secs(5);
-/// Grace after `wineserver -k` before SIGKILL.
-pub const GRACE_WINESERVER: Duration = Duration::from_secs(3);
-pub const EVENT_CAPACITY: usize = 4096;
 const TAIL_POLL: Duration = Duration::from_millis(100);
 const CRASH_PATTERNS: [&str; 2] = ["Unhandled exception", "Unhandled page fault"];
 
 /// The service state shared by every request, monitor and supervise task.
 pub(crate) struct Inner {
     pub paths: Paths,
+    /// The configuration the service started with (`[processes]`, `[memory]`, ...).
+    pub config: Config,
     pub started_at: DateTime<Utc>,
     pub events: broadcast::Sender<Event>,
     pub state: Mutex<State>,
@@ -140,12 +131,13 @@ impl Managed {
 }
 
 impl Inner {
-    pub fn new(paths: Paths) -> Arc<Inner> {
-        let (events, _) = broadcast::channel(EVENT_CAPACITY);
+    pub fn new(paths: Paths, config: Config) -> Arc<Inner> {
+        let (events, _) = broadcast::channel(config.processes.event_buffer.max(1));
         let (shutdown, _) = watch::channel(false);
         let next = session::load_next_id(&paths);
         Arc::new(Inner {
             paths,
+            config,
             started_at: now(),
             events,
             state: Mutex::new(State::default()),
@@ -397,7 +389,7 @@ fn emit_line(inner: &Inner, id: ProcessId, stream: LogStreamSel, raw: &[u8]) {
         if let Some(f) = m.combined.as_mut() {
             let _ = f.write_all(session::combined_line(&ts, stream, &text).as_bytes());
         }
-        if m.ring.len() >= RING_LINES {
+        if m.ring.len() >= inner.config.processes.ring_lines {
             m.ring.pop_front();
         }
         m.ring.push_back(line.clone());
@@ -454,13 +446,14 @@ async fn wait_with_restarts(inner: &Arc<Inner>, id: ProcessId, mut child: Child)
             Some(sig) => format!("killed by {}", util::signal_name(sig)),
             None => format!("exit code {}", code.unwrap_or(-1)),
         };
+        let max = inner.config.processes.restart_max;
         inner.emit(health(
             HealthKind::Crash,
-            format!("process {id} failed ({detail}); restarting ({attempt}/{MAX_RESTARTS})"),
+            format!("process {id} failed ({detail}); restarting ({attempt}/{max})"),
             Some(id),
             None,
         ));
-        tokio::time::sleep(RESTART_DELAY).await;
+        tokio::time::sleep(Duration::from_secs(inner.config.processes.restart_delay_secs)).await;
         if inner.state_lock().procs.get(&id).is_none_or(|m| m.kill_requested) {
             return (code, signal);
         }
@@ -502,9 +495,14 @@ fn restart_plan(inner: &Inner, id: ProcessId, code: Option<i32>) -> Option<Launc
     let mut st = inner.state_lock();
     let m = st.procs.get_mut(&id)?;
     let t = now();
-    m.restart_times.retain(|r| (t - *r).num_seconds() < RESTART_WINDOW_SECS);
+    let window = inner.config.processes.restart_window_secs as i64;
+    m.restart_times.retain(|r| (t - *r).num_seconds() < window);
     let failed = code != Some(0);
-    if m.kill_requested || m.config.restart != RestartPolicy::OnFailure || !failed || m.restart_times.len() >= MAX_RESTARTS {
+    if m.kill_requested
+        || m.config.restart != RestartPolicy::OnFailure
+        || !failed
+        || m.restart_times.len() >= inner.config.processes.restart_max
+    {
         return None;
     }
     m.plan.clone()
@@ -609,19 +607,31 @@ async fn wait_gone(pgid: Option<i32>, pids: &[u32], within: Duration) -> bool {
     }
 }
 
+/// The two grace periods of a stop: after SIGTERM, and after `wineserver -k`.
+fn grace_of(inner: &Inner) -> (Duration, Duration) {
+    let p = &inner.config.processes;
+    (Duration::from_secs(p.term_grace_secs), Duration::from_secs(p.wineserver_grace_secs))
+}
+
 /// SIGTERM the group and the listed pids, `wineserver -k` after a grace period, SIGKILL last.
-async fn stop_tree(pgid: Option<i32>, pids: &[u32], wineserver: &Path, env: &BTreeMap<String, String>) {
+async fn stop_tree(
+    pgid: Option<i32>,
+    pids: &[u32],
+    wineserver: &Path,
+    env: &BTreeMap<String, String>,
+    grace: (Duration, Duration),
+) {
     if let Some(g) = pgid {
         util::signal(-g, libc::SIGTERM);
     }
     for p in pids {
         util::signal(*p as i32, libc::SIGTERM);
     }
-    if wait_gone(pgid, pids, GRACE_TERM).await {
+    if wait_gone(pgid, pids, grace.0).await {
         return;
     }
     wineserver_kill(wineserver, env).await;
-    if wait_gone(pgid, pids, GRACE_WINESERVER).await {
+    if wait_gone(pgid, pids, grace.1).await {
         return;
     }
     tracing::warn!(pgid = ?pgid, "tree still alive after wineserver -k, sending SIGKILL");
@@ -646,7 +656,7 @@ pub(crate) async fn kill_process(inner: &Arc<Inner>, id: ProcessId) -> Result<()
         (m.pgid, m.tree_pids(), m.wineserver.clone(), m.env.clone())
     };
     tracing::info!(process = id, "killing process tree");
-    stop_tree(pgid, &pids, &wineserver, &env).await;
+    stop_tree(pgid, &pids, &wineserver, &env, grace_of(inner)).await;
     Ok(())
 }
 
@@ -672,7 +682,7 @@ pub(crate) async fn kill_bottle(inner: &Arc<Inner>, bottle: &str) -> Result<(), 
     tracing::info!(bottle, "killing bottle");
     wineserver_kill(&ws, &env).await;
     for (pgid, pids) in groups {
-        stop_tree(pgid, &pids, &ws, &env).await;
+        stop_tree(pgid, &pids, &ws, &env, grace_of(inner)).await;
     }
     Ok(())
 }

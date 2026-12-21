@@ -13,14 +13,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use kadeh_proto::{RuntimeInfo, RuntimeSource, WineChannel};
 use serde::{Deserialize, Serialize};
 
+use crate::config::{self, Config, RuntimeConfig};
 use crate::launch::runtime_env;
 use crate::util;
 use crate::{bottle, Error, Paths, Progress, Result};
 
 pub const MARKER_FILE: &str = "kadeh-runtime.toml";
-/// Default location of the Game Porting Toolkit app.
+/// Built-in default of `[runtime] gptk_app` in config.toml: the Game Porting Toolkit app.
 pub const GPTK_APP: &str = "/Applications/Game Porting Toolkit.app";
-const GCENX_REPO: &str = "Gcenx/macOS_Wine_builds";
 
 /// A resolved, installed runtime.
 #[derive(Debug, Clone)]
@@ -42,12 +42,6 @@ struct Marker {
     base: Option<String>,
     source: String,
     installed_at: u64,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-struct GlobalConfig {
-    default_runtime: Option<String>,
 }
 
 fn load(paths: &Paths, name: &str) -> Option<Runtime> {
@@ -76,19 +70,6 @@ fn read_marker(root: &Path) -> Marker {
 fn write_marker(root: &Path, marker: &Marker) -> Result<()> {
     let text = toml::to_string(marker).map_err(|e| Error::Other(e.into()))?;
     util::write_atomic(&root.join(MARKER_FILE), &text)
-}
-
-fn read_global(paths: &Paths) -> Result<GlobalConfig> {
-    match fs::read_to_string(paths.config_file()) {
-        Ok(s) => toml::from_str(&s).map_err(|e| Error::Other(anyhow::anyhow!("{}: {e}", paths.config_file().display()))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(GlobalConfig::default()),
-        Err(e) => Err(e.into()),
-    }
-}
-
-fn write_global(paths: &Paths, cfg: &GlobalConfig) -> Result<()> {
-    let text = toml::to_string(cfg).map_err(|e| Error::Other(e.into()))?;
-    util::write_atomic(&paths.config_file(), &text)
 }
 
 /// Names of the directories under `runtimes/`, sorted.
@@ -145,7 +126,7 @@ pub fn resolve(paths: &Paths, name: &str) -> Result<Runtime> {
 /// The default runtime from `config.toml` (if still installed), else the most recently
 /// installed one.
 pub fn default_name(paths: &Paths) -> Result<Option<String>> {
-    if let Some(name) = read_global(paths)?.default_runtime {
+    if let Some(name) = Config::load(paths)?.default_runtime {
         if load(paths, &name).is_some() {
             return Ok(Some(name));
         }
@@ -163,15 +144,14 @@ pub fn default_name(paths: &Paths) -> Result<Option<String>> {
 
 pub fn set_default(paths: &Paths, name: &str) -> Result<()> {
     resolve(paths, name)?;
-    let mut cfg = read_global(paths)?;
-    cfg.default_runtime = Some(name.to_string());
-    write_global(paths, &cfg)
+    config::set_in_file(paths, "default_runtime", name)
 }
 
 /// Download (curl), unpack (tar) or clone (`cp -c -R`) a runtime, then build its template
-/// prefix (see [`crate::bottle::build_template`]).
+/// prefix (see [`crate::bottle::build_template`]). Repository and timeouts come from `[runtime]`.
 pub fn install(paths: &Paths, source: &RuntimeSource, progress: Progress) -> Result<RuntimeInfo> {
     paths.ensure()?;
+    let settings = Config::load(paths)?.runtime;
     let name = match source {
         RuntimeSource::Gcenx { channel, version } => {
             let chan = match channel {
@@ -180,25 +160,25 @@ pub fn install(paths: &Paths, source: &RuntimeSource, progress: Progress) -> Res
             };
             let ver = match version {
                 Some(v) => v.clone(),
-                None => latest_gcenx_version(progress)?,
+                None => latest_gcenx_version(&settings, progress)?,
             };
             let name = format!("wine-{chan}-{ver}");
             ensure_absent(paths, &name)?;
             let file = format!("wine-{chan}-{ver}-macos-x64.tar.xz");
-            let url = format!("https://github.com/{GCENX_REPO}/releases/download/{ver}/{file}");
+            let url = format!("https://github.com/{}/releases/download/{ver}/{file}", settings.gcenx_repo);
             let archive = paths.cache().join(&file);
             if archive.is_file() {
                 progress(&format!("using cached {}", archive.display()));
             } else {
-                download(&url, &archive, progress)?;
+                download(&url, &archive, &settings, progress)?;
             }
-            install_archive(paths, &archive, &name, &format!("gcenx:{chan}:{ver}"), progress)?;
+            install_archive(paths, &settings, &archive, &name, &format!("gcenx:{chan}:{ver}"), progress)?;
             name
         }
         RuntimeSource::Archive { path } => {
             let name = archive_runtime_name(path)?;
             ensure_absent(paths, &name)?;
-            install_archive(paths, path, &name, &format!("archive:{}", path.display()), progress)?;
+            install_archive(paths, &settings, path, &name, &format!("archive:{}", path.display()), progress)?;
             name
         }
         RuntimeSource::Directory { path, name } => {
@@ -257,9 +237,9 @@ fn archive_runtime_name(path: &Path) -> Result<String> {
     Ok(stem.to_string())
 }
 
-fn latest_gcenx_version(progress: Progress) -> Result<String> {
+fn latest_gcenx_version(settings: &RuntimeConfig, progress: Progress) -> Result<String> {
     progress("looking up the latest Gcenx wine release");
-    let url = format!("https://api.github.com/repos/{GCENX_REPO}/releases/latest");
+    let url = format!("https://api.github.com/repos/{}/releases/latest", settings.gcenx_repo);
     let body = util::run_ok(
         Command::new("/usr/bin/curl").args(["-fsSL", "--retry", "3", "-H", "Accept: application/vnd.github+json", "-H", "User-Agent: kadeh"]).arg(&url),
         Duration::from_secs(60),
@@ -271,7 +251,7 @@ fn latest_gcenx_version(progress: Progress) -> Result<String> {
         .ok_or_else(|| Error::Other(anyhow::anyhow!("GitHub release has no tag_name")))
 }
 
-fn download(url: &str, dest: &Path, progress: Progress) -> Result<()> {
+fn download(url: &str, dest: &Path, settings: &RuntimeConfig, progress: Progress) -> Result<()> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -279,20 +259,30 @@ fn download(url: &str, dest: &Path, progress: Progress) -> Result<()> {
     let part = dest.with_extension("xz.part");
     util::run_ok(
         Command::new("/usr/bin/curl").args(["-fL", "--retry", "3", "-o"]).arg(&part).arg(url),
-        Duration::from_secs(3600),
+        Duration::from_secs(settings.download_timeout_secs),
     )?;
     fs::rename(&part, dest)?;
     Ok(())
 }
 
 /// Unpack a Gcenx-layout archive and move its wine tree to `runtimes/<name>`.
-fn install_archive(paths: &Paths, archive: &Path, name: &str, source: &str, progress: Progress) -> Result<()> {
+fn install_archive(
+    paths: &Paths,
+    settings: &RuntimeConfig,
+    archive: &Path,
+    name: &str,
+    source: &str,
+    progress: Progress,
+) -> Result<()> {
     let work = paths.cache().join(format!("unpack-{name}-{}", std::process::id()));
     util::remove_any(&work)?;
     fs::create_dir_all(&work)?;
     let result = (|| -> Result<()> {
         progress(&format!("unpacking {}", archive.display()));
-        util::run_ok(Command::new("/usr/bin/tar").arg("-xJf").arg(archive).arg("-C").arg(&work), Duration::from_secs(1800))?;
+        util::run_ok(
+            Command::new("/usr/bin/tar").arg("-xJf").arg(archive).arg("-C").arg(&work),
+            Duration::from_secs(settings.unpack_timeout_secs),
+        )?;
         let wine_root = find_wine_root(&work).ok_or_else(|| {
             Error::Other(anyhow::anyhow!("{} holds no wine install (bin/wineserver)", archive.display()))
         })?;
@@ -357,10 +347,13 @@ fn wine_version_of(rt: &Runtime) -> Result<String> {
 }
 
 /// Clone `base` into `<base>-d3dmetal` and copy D3DMetal from the GPTK app into it.
-/// `gptk_app` defaults to `/Applications/Game Porting Toolkit.app`.
+/// `gptk_app` defaults to `[runtime] gptk_app` from config.toml.
 pub fn import_gptk(paths: &Paths, base: &str, gptk_app: Option<&Path>, progress: Progress) -> Result<RuntimeInfo> {
     let base_rt = resolve(paths, base)?;
-    let app = gptk_app.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(GPTK_APP));
+    let app = match gptk_app {
+        Some(app) => app.to_path_buf(),
+        None => Config::load(paths)?.runtime.gptk_app,
+    };
     let gwine = app.join("Contents/Resources/wine");
     let d3d = gwine.join("lib/external/D3DMetal.framework");
     let shared = gwine.join("lib/external/libd3dshared.dylib");
@@ -430,10 +423,8 @@ pub fn remove(paths: &Paths, name: &str) -> Result<()> {
     }
     util::remove_any(&paths.runtime(name))?;
     util::remove_any(&paths.templates().join(name))?;
-    let mut cfg = read_global(paths)?;
-    if cfg.default_runtime.as_deref() == Some(name) {
-        cfg.default_runtime = None;
-        write_global(paths, &cfg)?;
+    if Config::read_file(paths)?.default_runtime.as_deref() == Some(name) {
+        config::unset_in_file(paths, "default_runtime")?;
     }
     Ok(())
 }

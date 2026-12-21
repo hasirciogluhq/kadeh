@@ -4,7 +4,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use kadeh_mcp::DEFAULT_HTTP_ADDR;
+use kadeh_core::config::Config;
 use kadeh_proto::{Reply, Request};
 use kadeh_service::{ServiceOptions, WatchdogReport};
 
@@ -28,14 +28,8 @@ pub async fn service(app: &App, cmd: ServiceCmd) -> Result<i32> {
 
 /// Foreground service. Launchd runs this. It does not autostart anything.
 async fn run(app: &App, args: ServiceRunArgs) -> Result<i32> {
-    let mcp_addr = if args.no_mcp {
-        None
-    } else {
-        Some(match args.mcp_addr {
-            Some(addr) => addr,
-            None => DEFAULT_HTTP_ADDR.parse().context("default MCP address")?,
-        })
-    };
+    let config = Config::load(&app.paths)?;
+    let mcp_addr = kadeh_service::resolve_mcp_addr(&config, args.mcp_addr, args.no_mcp);
     kadeh_service::serve(ServiceOptions {
         paths: app.paths.clone(),
         mcp_addr,

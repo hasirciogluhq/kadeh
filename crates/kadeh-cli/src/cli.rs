@@ -88,6 +88,10 @@ pub enum Command {
     #[command(subcommand)]
     Service(ServiceCmd),
 
+    /// Settings in config.toml: show, get, set, unset, edit, init, validate.
+    #[command(subcommand)]
+    Config(ConfigCmd),
+
     /// Run an MCP server for agents: over stdio (default) or over HTTP with `--http`.
     ///
     /// The service also hosts MCP over HTTP at http://127.0.0.1:7457/mcp by default.
@@ -165,7 +169,7 @@ pub struct GptkImportArgs {
     /// Runtime to clone. Default: the default runtime.
     #[arg(long, add = ArgValueCandidates::new(complete::runtime_names))]
     pub base: Option<String>,
-    /// Path to the Game Porting Toolkit app. Default: the standard location.
+    /// Path to the Game Porting Toolkit app. Default: [runtime] gptk_app in config.toml.
     #[arg(long, value_name = "PATH")]
     pub app: Option<PathBuf>,
 }
@@ -463,16 +467,56 @@ pub enum ServiceCmd {
     Install,
     /// Remove the LaunchAgents.
     Uninstall,
-    /// One watchdog pass: restart a hung service, relieve memory pressure. Run every 30 s by launchd.
+    /// One watchdog pass: restart a hung service, relieve memory pressure. Run by launchd every
+    /// `watchdog.interval_secs`.
     Watchdog,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCmd {
+    /// Print the path of config.toml.
+    Path,
+    /// List every setting with its value and where it comes from.
+    Show,
+    /// Print the effective value of one setting.
+    Get {
+        /// Setting, e.g. memory.warn_free_percent.
+        #[arg(value_name = "KEY", add = ArgValueCandidates::new(complete::config_keys))]
+        key: String,
+    },
+    /// Write one setting into config.toml. Comments in the file are kept.
+    Set {
+        /// Setting, e.g. memory.warn_free_percent.
+        #[arg(value_name = "KEY", add = ArgValueCandidates::new(complete::config_keys))]
+        key: String,
+        /// New value. Lists are comma-separated; an empty default_runtime clears it.
+        #[arg(value_name = "VALUE", add = ArgValueCompleter::new(complete::ConfigValue))]
+        value: String,
+    },
+    /// Remove one setting from config.toml, so its default applies.
+    Unset {
+        /// Setting, e.g. memory.warn_free_percent.
+        #[arg(value_name = "KEY", add = ArgValueCandidates::new(complete::config_keys))]
+        key: String,
+    },
+    /// Open config.toml in $EDITOR, then check it.
+    Edit,
+    /// Write the commented default config.toml. Keeps default_runtime.
+    Init {
+        /// Overwrite an existing file.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Check config.toml and the KADEH_* variables. Exits 1 when a value is invalid.
+    Validate,
 }
 
 #[derive(Debug, Args)]
 pub struct ServiceRunArgs {
-    /// Address of the MCP HTTP endpoint. Default: 127.0.0.1:7457.
+    /// Address of the MCP HTTP endpoint. Default: [mcp] addr in config.toml (127.0.0.1:7457).
     #[arg(long, value_name = "ADDR", conflicts_with = "no_mcp")]
     pub mcp_addr: Option<SocketAddr>,
-    /// Do not start the MCP HTTP endpoint.
+    /// Do not start the MCP HTTP endpoint (overrides [mcp] enabled).
     #[arg(long)]
     pub no_mcp: bool,
     /// Also log to stderr.

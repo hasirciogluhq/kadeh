@@ -6,6 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use clap_complete::engine::{CompletionCandidate, ValueCompleter};
+use kadeh_core::config as settings;
 use kadeh_core::Paths;
 
 /// Sorted names of the subdirectories of `dir`, each with an optional help text.
@@ -139,9 +140,54 @@ impl ValueCompleter for BottleSetKey {
     }
 }
 
+/// Setting names of `kadeh config`, each with its description.
+pub fn config_keys() -> Vec<CompletionCandidate> {
+    settings::KEYS.iter().map(|k| CompletionCandidate::new(k.key).help(Some(k.help.into()))).collect()
+}
+
+/// Values of `kadeh config set KEY VALUE`. The completer gets only the word being typed, so the
+/// key is read from the words the shell passed after `--` (see [`key_before_value`]).
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigValue;
+
+impl ValueCompleter for ConfigValue {
+    fn complete(&self, current: &OsStr) -> Vec<CompletionCandidate> {
+        let cur = current.to_string_lossy().into_owned();
+        let words: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
+        let Some(key) = key_before_value(&words) else { return Vec::new() };
+        let Ok(info) = settings::find_key(&key) else { return Vec::new() };
+        let fixed: &[&str] = match info.kind {
+            settings::Kind::Bool => &["true", "false"],
+            settings::Kind::Level => &["off", "error", "warn", "info", "debug", "trace"],
+            _ => &[],
+        };
+        let mut out: Vec<CompletionCandidate> = fixed.iter().map(|v| CompletionCandidate::new(*v)).collect();
+        if key == "default_runtime" {
+            out.extend(runtime_names());
+        }
+        out.into_iter().filter(|c| c.get_value().to_string_lossy().starts_with(cur.as_str())).collect()
+    }
+}
+
+/// The key of a `config set KEY VALUE` line: the word after `config set`.
+fn key_before_value(words: &[String]) -> Option<String> {
+    let at = words.windows(2).position(|w| w[0] == "config" && w[1] == "set")?;
+    words.get(at + 2).cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_value_reads_the_key_typed_before() {
+        let words: Vec<String> = ["kadeh", "config", "set", "mcp.enabled", ""].iter().map(|s| s.to_string()).collect();
+        assert_eq!(key_before_value(&words).as_deref(), Some("mcp.enabled"));
+        let none: Vec<String> = ["kadeh", "config", "get"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(key_before_value(&none), None);
+        let names: Vec<String> = config_keys().iter().map(|c| c.get_value().to_string_lossy().into_owned()).collect();
+        assert!(names.contains(&"memory.warn_free_percent".to_string()));
+    }
 
     #[test]
     fn keys_then_values() {

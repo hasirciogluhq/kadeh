@@ -15,22 +15,22 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use kadeh_core::config::{Config, WatchdogConfig};
 use kadeh_core::Paths;
 use kadeh_proto::{ClientFrame, Reply, Request, ServerFrame};
 
-use crate::memory;
 use crate::util::{now, pid_running, ts_string};
 use crate::WatchdogReport;
 
-/// RSS of the service above which it is restarted.
-pub const SERVICE_RSS_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
-const PING_TIMEOUT: Duration = Duration::from_secs(3);
-const START_WAIT: Duration = Duration::from_secs(10);
-const KILL_WAIT: Duration = Duration::from_secs(3);
+const MIB: u64 = 1024 * 1024;
 
+/// One watchdog pass. Limits and timeouts come from `[watchdog]` and `[memory]` in config.toml.
 pub fn watchdog_once(exe: &Path, paths: &Paths) -> anyhow::Result<WatchdogReport> {
     fs::create_dir_all(paths.run_dir())?;
     fs::create_dir_all(paths.logs())?;
+    let config = Config::load(paths)?;
+    let wd = &config.watchdog;
+    let ping_timeout = Duration::from_secs(wd.ping_timeout_secs);
     let mut report = WatchdogReport {
         service_alive: false,
         ping_ms: None,
@@ -43,23 +43,24 @@ pub fn watchdog_once(exe: &Path, paths: &Paths) -> anyhow::Result<WatchdogReport
         return Ok(report);
     };
 
-    match ping(&paths.socket(), PING_TIMEOUT) {
+    match ping(&paths.socket(), ping_timeout) {
         Ok((pid, ms)) => {
             report.service_alive = true;
             report.ping_ms = Some(ms);
             report.service_rss_bytes = rss_of(pid);
-            if let Some(rss) = report.service_rss_bytes.filter(|r| *r > SERVICE_RSS_LIMIT_BYTES) {
+            let limit = wd.service_rss_limit_mb * MIB;
+            if let Some(rss) = report.service_rss_bytes.filter(|r| *r > limit) {
                 act(
                     paths,
                     &mut report,
                     format!(
                         "service pid {pid} uses {} MiB (limit {} MiB): restarting it",
-                        rss / (1024 * 1024),
-                        SERVICE_RSS_LIMIT_BYTES / (1024 * 1024)
+                        rss / MIB,
+                        wd.service_rss_limit_mb
                     ),
                 );
-                restart(exe, paths, Some(pid), &mut report)?;
-            } else if report.memory_free_percent.is_some_and(|f| f < memory::CRITICAL_FREE_PERCENT) {
+                restart(exe, paths, Some(pid), &mut report, wd)?;
+            } else if report.memory_free_percent.is_some_and(|f| f < config.memory.critical_free_percent) {
                 act(paths, &mut report, "memory critical: asking the service to drop caches (SIGUSR1)".into());
                 // SAFETY: plain syscall; a stale pid only yields ESRCH.
                 unsafe { libc::kill(pid as libc::pid_t, libc::SIGUSR1) };
@@ -71,22 +72,28 @@ pub fn watchdog_once(exe: &Path, paths: &Paths) -> anyhow::Result<WatchdogReport
             match stale.filter(|p| pid_running(*p)) {
                 Some(pid) => {
                     act(paths, &mut report, format!("SIGKILL service pid {pid} (hung or unresponsive)"));
-                    kill_and_wait(pid);
+                    kill_and_wait(pid, wd);
                 }
                 None => act(paths, &mut report, "no live service process".into()),
             }
-            restart(exe, paths, None, &mut report)?;
+            restart(exe, paths, None, &mut report, wd)?;
         }
     }
     Ok(report)
 }
 
 /// Remove stale socket and pid file, start the service detached, wait until it answers.
-fn restart(exe: &Path, paths: &Paths, old_pid: Option<u32>, report: &mut WatchdogReport) -> anyhow::Result<()> {
+fn restart(
+    exe: &Path,
+    paths: &Paths,
+    old_pid: Option<u32>,
+    report: &mut WatchdogReport,
+    wd: &WatchdogConfig,
+) -> anyhow::Result<()> {
     let _ = fs::remove_file(paths.socket());
     let _ = fs::remove_file(paths.pid_file());
     if let Some(pid) = old_pid {
-        kill_and_wait(pid);
+        kill_and_wait(pid, wd);
     }
     let mut cmd = Command::new(exe);
     cmd.args(["service", "run"])
@@ -108,10 +115,12 @@ fn restart(exe: &Path, paths: &Paths, old_pid: Option<u32>, report: &mut Watchdo
             return Ok(());
         }
     }
-    let deadline = Instant::now() + START_WAIT;
+    let start_wait = Duration::from_secs(wd.start_wait_secs);
+    let ping_timeout = Duration::from_secs(wd.ping_timeout_secs);
+    let deadline = Instant::now() + start_wait;
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(500));
-        if let Ok((pid, ms)) = ping(&paths.socket(), PING_TIMEOUT) {
+        if let Ok((pid, ms)) = ping(&paths.socket(), ping_timeout) {
             report.service_alive = true;
             report.ping_ms = Some(ms);
             report.service_rss_bytes = rss_of(pid);
@@ -119,14 +128,14 @@ fn restart(exe: &Path, paths: &Paths, old_pid: Option<u32>, report: &mut Watchdo
             return Ok(());
         }
     }
-    act(paths, report, "service did not answer within 10 s after restart".into());
+    act(paths, report, format!("service did not answer within {} s after restart", wd.start_wait_secs));
     Ok(())
 }
 
-fn kill_and_wait(pid: u32) {
+fn kill_and_wait(pid: u32, wd: &WatchdogConfig) {
     // SAFETY: plain syscall.
     unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-    let deadline = Instant::now() + KILL_WAIT;
+    let deadline = Instant::now() + Duration::from_secs(wd.kill_wait_secs);
     while pid_running(pid) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }

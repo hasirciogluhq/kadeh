@@ -3,12 +3,13 @@
 //! disk space, kadeh dirs writable.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use kadeh_proto::{Check, CheckStatus, DoctorReport};
 
+use crate::config::Config;
 use crate::runtime::{self, GPTK_APP};
 use crate::sandbox::SANDBOX_EXEC;
 use crate::util;
@@ -20,12 +21,14 @@ const DISK_WARN_BYTES: u64 = 40 << 30;
 const DISK_FAIL_BYTES: u64 = 10 << 30;
 
 pub fn run(paths: &Paths) -> DoctorReport {
+    let (config_check, gptk_app) = config_check(paths);
     let mut checks = vec![
+        config_check,
         arch_check(),
         macos_check(),
         rosetta_check(),
         sandbox_check(),
-        gptk_check(),
+        gptk_check(&gptk_app),
         runtimes_check(paths),
         templates_check(paths),
         default_runtime_check(paths),
@@ -90,19 +93,34 @@ fn sandbox_check() -> Check {
     }
 }
 
-fn gptk_check() -> Check {
-    let app = Path::new(GPTK_APP);
+/// The `config.toml` check, and the GPTK app path to check (the configured one, or the default
+/// when the file does not load).
+fn config_check(paths: &Paths) -> (Check, PathBuf) {
+    match Config::load(paths) {
+        Ok(cfg) => {
+            let detail = format!("{} (valid)", paths.config_file().display());
+            (check("config", CheckStatus::Ok, detail, None), cfg.runtime.gptk_app)
+        }
+        Err(e) => (
+            check("config", CheckStatus::Fail, e.to_string(), Some("fix the file, or run `kadeh config validate`")),
+            PathBuf::from(GPTK_APP),
+        ),
+    }
+}
+
+fn gptk_check(app: &Path) -> Check {
+    let shown = app.display();
     let d3d = app.join("Contents/Resources/wine/lib/external/D3DMetal.framework");
     let shared = app.join("Contents/Resources/wine/lib/external/libd3dshared.dylib");
     if d3d.exists() && shared.exists() {
-        check("gptk", CheckStatus::Ok, format!("D3DMetal found in {GPTK_APP}"), None)
+        check("gptk", CheckStatus::Ok, format!("D3DMetal found in {shown}"), None)
     } else if app.exists() {
-        check("gptk", CheckStatus::Warn, format!("{GPTK_APP} has no D3DMetal files"), Some("reinstall the Game Porting Toolkit 3.0"))
+        check("gptk", CheckStatus::Warn, format!("{shown} has no D3DMetal files"), Some("reinstall the Game Porting Toolkit 3.0"))
     } else {
         check(
             "gptk",
             CheckStatus::Warn,
-            format!("{GPTK_APP} not installed"),
+            format!("{shown} not installed"),
             Some("install Game Porting Toolkit 3.0 (developer.apple.com) for graphics=d3dmetal, then `kadeh gptk import`"),
         )
     }

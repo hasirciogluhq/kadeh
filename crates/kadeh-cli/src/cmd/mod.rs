@@ -1,6 +1,7 @@
 //! Command implementations. Each returns the process exit code.
 
 pub mod bottle;
+pub mod config;
 pub mod debug;
 pub mod misc;
 pub mod runs;

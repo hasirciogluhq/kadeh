@@ -1,16 +1,14 @@
 //! LaunchAgent plists for the service (`KeepAlive` on failure) and the watchdog
-//! (`StartInterval` 30 s). Installing runs `launchctl bootstrap gui/<uid>`.
+//! (`StartInterval` from `watchdog.interval_secs`). Installing runs `launchctl bootstrap gui/<uid>`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use kadeh_core::config::Config;
 use kadeh_core::Paths;
 
 use crate::{LAUNCHD_LABEL, WATCHDOG_LABEL};
-
-/// Seconds between watchdog passes.
-pub const WATCHDOG_INTERVAL_SECS: u32 = 30;
 
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
@@ -65,8 +63,8 @@ pub fn service_plist(exe: &Path, paths: &Paths) -> String {
     )
 }
 
-/// Watchdog plist: `<exe> service watchdog` every `WATCHDOG_INTERVAL_SECS`.
-pub fn watchdog_plist(exe: &Path, paths: &Paths) -> String {
+/// Watchdog plist: `<exe> service watchdog` every `interval_secs`.
+pub fn watchdog_plist(exe: &Path, paths: &Paths, interval_secs: u32) -> String {
     let exe = exe.display().to_string();
     let root = paths.root().display().to_string();
     let logs = paths.logs().join("launchd-watchdog.log").display().to_string();
@@ -88,7 +86,7 @@ pub fn watchdog_plist(exe: &Path, paths: &Paths) -> String {
   <key>RunAtLoad</key>
   <true/>
   <key>StartInterval</key>
-  <integer>{WATCHDOG_INTERVAL_SECS}</integer>
+  <integer>{interval_secs}</integer>
   <key>ProcessType</key>
   <string>Background</string>
   <key>StandardOutPath</key>
@@ -131,12 +129,13 @@ fn gui_domain() -> String {
 /// Write both plists into `dir`; with `run_launchctl`, (re)bootstrap them into the GUI domain.
 /// Returns the service plist path.
 pub(crate) fn install_into(dir: &Path, exe: &Path, paths: &Paths, run_launchctl: bool) -> anyhow::Result<PathBuf> {
+    let config = Config::load(paths)?;
     fs::create_dir_all(dir)?;
     fs::create_dir_all(paths.logs())?;
     let svc = service_plist_path(dir);
     let wd = watchdog_plist_path(dir);
     fs::write(&svc, service_plist(exe, paths))?;
-    fs::write(&wd, watchdog_plist(exe, paths))?;
+    fs::write(&wd, watchdog_plist(exe, paths, config.watchdog.interval_secs))?;
     if run_launchctl {
         let domain = gui_domain();
         for label in [LAUNCHD_LABEL, WATCHDOG_LABEL] {
@@ -179,9 +178,10 @@ mod tests {
         assert!(svc.contains("<string>service</string>\n    <string>run</string>"));
         assert!(svc.contains("/tmp/kadeh &amp; co"));
         assert!(svc.contains("<key>SuccessfulExit</key>"));
-        let wd = watchdog_plist(exe, &paths);
+        let wd = watchdog_plist(exe, &paths, 30);
         assert!(wd.contains("<string>dev.kadeh.watchdog</string>"));
         assert!(wd.contains("<integer>30</integer>"));
+        assert!(watchdog_plist(exe, &paths, 45).contains("<integer>45</integer>"));
         assert!(wd.contains("<string>watchdog</string>"));
     }
 

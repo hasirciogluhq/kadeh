@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use kadeh_proto::BottleConfig;
 
+use crate::config::SandboxConfig;
 use crate::runtime::Runtime;
 use crate::Paths;
 
@@ -24,8 +25,16 @@ const SYSTEM_EXEC_DIRS: [&str; 4] = ["/bin", "/sbin", "/usr/bin", "/usr/sbin"];
 ///   the runtime dir (ro), the session dir (rw) and the parent dirs Wine stats (literal, ro);
 /// - deny writes everywhere except the bottle, the session dir, the temp dirs and `/dev`;
 /// - deny process-exec except the runtime dir and the system tool dirs;
+/// - `[sandbox]` extras from config.toml (`extra`), after the rules above so they win;
 /// - when `config.network` is false, deny `network-outbound (remote ip)` and inbound ip.
-pub fn profile(paths: &Paths, bottle: &str, config: &BottleConfig, runtime: &Runtime, session_dir: &Path) -> String {
+pub fn profile(
+    paths: &Paths,
+    bottle: &str,
+    config: &BottleConfig,
+    runtime: &Runtime,
+    session_dir: &Path,
+    extra: &SandboxConfig,
+) -> String {
     let bottle_dir = canon(&paths.bottle(bottle));
     let session = canon(session_dir);
     let runtime_root = canon(&runtime.root);
@@ -58,12 +67,25 @@ pub fn profile(paths: &Paths, bottle: &str, config: &BottleConfig, runtime: &Run
     s.push_str(&format!("(allow file-read* (subpath {}))\n\n", sbpl(&runtime_root)));
     s.push_str(";; Temp dirs (wineserver socket, shader caches) and device nodes.\n");
     s.push_str("(allow file-write* (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/dev\"))\n\n");
+    if !extra.extra_read.is_empty() || !extra.extra_write.is_empty() {
+        s.push_str(";; Extra paths from config.toml [sandbox].\n");
+        for p in &extra.extra_read {
+            s.push_str(&format!("(allow file-read* (subpath {}))\n", sbpl(&canon(p))));
+        }
+        for p in &extra.extra_write {
+            s.push_str(&format!("(allow file-read* file-write* (subpath {}))\n", sbpl(&canon(p))));
+        }
+        s.push('\n');
+    }
     s.push_str(";; Only the runtime and system tools may be executed.\n(deny process-exec*)\n");
     s.push_str(&format!("(allow process-exec* (subpath {})", sbpl(&runtime_root)));
     for d in SYSTEM_EXEC_DIRS {
         s.push_str(&format!(" (subpath {})", sbpl(Path::new(d))));
     }
     s.push_str(")\n");
+    for p in &extra.extra_exec {
+        s.push_str(&format!("(allow process-exec* (subpath {}))\n", sbpl(&canon(p))));
+    }
 
     if !config.network {
         s.push_str("\n;; No network: unix sockets stay open for wineserver.\n");
@@ -135,7 +157,7 @@ mod tests {
             d3dmetal: false,
         };
         let config = BottleConfig::default();
-        let text = profile(&Paths::at(&root), "test", &config, &runtime, &session);
+        let text = profile(&Paths::at(&root), "test", &config, &runtime, &session, &SandboxConfig::default());
         let sb = scratch.0.join("profile.sb");
         fs::write(&sb, &text).unwrap();
 
@@ -172,7 +194,41 @@ mod tests {
             wineserver: PathBuf::from("/tmp/x/bin/wineserver"),
             d3dmetal: false,
         };
-        let text = profile(&Paths::at("/tmp/kroot"), "b", &config, &runtime, Path::new("/tmp/kroot/sessions/1"));
+        let text = profile(
+            &Paths::at("/tmp/kroot"),
+            "b",
+            &config,
+            &runtime,
+            Path::new("/tmp/kroot/sessions/1"),
+            &SandboxConfig::default(),
+        );
         assert!(text.contains("(deny network-outbound (remote ip))"));
+    }
+
+    #[test]
+    fn extra_paths_follow_the_denies_so_they_win() {
+        let config = BottleConfig::default();
+        let runtime = Runtime {
+            name: "x".into(),
+            root: PathBuf::from("/tmp/x"),
+            wine: PathBuf::from("/tmp/x/bin/wine"),
+            wineserver: PathBuf::from("/tmp/x/bin/wineserver"),
+            d3dmetal: false,
+        };
+        let extra = SandboxConfig {
+            extra_read: vec![PathBuf::from("/opt/readable")],
+            extra_write: vec![PathBuf::from("/opt/writable")],
+            extra_exec: vec![PathBuf::from("/opt/bin")],
+            trace_by_default: false,
+        };
+        let text = profile(&Paths::at("/tmp/kroot"), "b", &config, &runtime, Path::new("/tmp/kroot/sessions/1"), &extra);
+        let users_deny = text.find("(subpath \"/Users\")").unwrap();
+        let read = text.find("(allow file-read* (subpath \"/opt/readable\"))").expect("extra read");
+        let write = text.find("(allow file-read* file-write* (subpath \"/opt/writable\"))").expect("extra write");
+        let exec_deny = text.find("(deny process-exec*)").unwrap();
+        let exec = text.find("(allow process-exec* (subpath \"/opt/bin\"))").expect("extra exec");
+        assert!(users_deny < read && read < exec_deny, "read must come after the /Users deny");
+        assert!(exec_deny < exec, "exec must come after the exec deny");
+        assert!(text.find("(deny file-write*)").unwrap() < write);
     }
 }

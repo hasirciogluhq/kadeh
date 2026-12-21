@@ -586,3 +586,71 @@ async fn mcp_failure_does_not_stop_the_service() {
     assert!(matches!(call(&svc.client, Request::Ping).await, Reply::Pong { .. }));
     svc.accept.abort();
 }
+
+#[test]
+fn config_file_memory_thresholds_reach_the_dispatcher() {
+    use kadeh_proto::MemoryPressure;
+
+    let root = temp_root("cfg-mem");
+    let paths = Paths::at(&root);
+    fs::create_dir_all(paths.root()).unwrap();
+    fs::write(paths.config_file(), "[memory]\nwarn_free_percent = 40\ncritical_free_percent = 20\n").unwrap();
+
+    let dispatcher = Dispatcher::new(paths);
+    let mem = &dispatcher.config().memory;
+    // The defaults would call 30 % free "normal"; the file makes it a warning.
+    assert_eq!(mem.pressure_for(30), MemoryPressure::Warn);
+    assert_eq!(mem.pressure_for(15), MemoryPressure::Critical);
+    assert_eq!(mem.pressure_for(45), MemoryPressure::Normal);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn invalid_config_file_falls_back_to_defaults_in_the_dispatcher() {
+    let root = temp_root("cfg-bad");
+    let paths = Paths::at(&root);
+    fs::create_dir_all(paths.root()).unwrap();
+    fs::write(paths.config_file(), "[memory]\nwarn_free_percnt = 40\n").unwrap();
+
+    let dispatcher = Dispatcher::new(paths);
+    assert_eq!(dispatcher.config().memory.warn_free_percent, 25);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn mcp_address_follows_flag_then_config() {
+    use std::net::SocketAddr;
+
+    use kadeh_core::config::Config;
+
+    let mut config = Config::default();
+    let flag: SocketAddr = "127.0.0.1:9999".parse().unwrap();
+    let configured: SocketAddr = "127.0.0.1:7457".parse().unwrap();
+
+    // Default: enabled on the configured address.
+    assert_eq!(crate::resolve_mcp_addr(&config, None, false), Some(configured));
+    // The flag overrides the configured address.
+    assert_eq!(crate::resolve_mcp_addr(&config, Some(flag), false), Some(flag));
+    // --no-mcp wins over everything.
+    assert_eq!(crate::resolve_mcp_addr(&config, Some(flag), true), None);
+    // [mcp] enabled = false turns the endpoint off unless a flag asks for it.
+    config.mcp.enabled = false;
+    assert_eq!(crate::resolve_mcp_addr(&config, None, false), None);
+    assert_eq!(crate::resolve_mcp_addr(&config, Some(flag), false), Some(flag));
+}
+
+#[test]
+fn serve_refuses_an_unknown_config_key_before_binding() {
+    let root = temp_root("cfg-serve");
+    let paths = Paths::at(&root);
+    fs::create_dir_all(paths.root()).unwrap();
+    fs::write(paths.config_file(), "[memory]\nwarn_free_percnt = 40\n").unwrap();
+
+    let opts = crate::ServiceOptions { paths: paths.clone(), mcp_addr: None, log_to_stderr: false };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let err = runtime.block_on(crate::serve(opts)).expect_err("serve must refuse the file");
+    let text = format!("{err:#}");
+    assert!(text.contains("warn_free_percnt"), "error should name the key: {text}");
+    assert!(!paths.socket().exists(), "no socket may be bound for a broken config");
+    let _ = fs::remove_dir_all(&root);
+}

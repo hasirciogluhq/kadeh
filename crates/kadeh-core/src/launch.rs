@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use kadeh_proto::{DebugOptions, DebugPreset, Graphics, LaunchPlanView};
 
 use crate::bottle;
+use crate::config::Config;
 use crate::runtime::{self, Runtime};
 use crate::sandbox;
 use crate::util;
@@ -106,6 +107,7 @@ pub fn plan(
     session_dir: &Path,
 ) -> Result<LaunchPlan> {
     let cfg = bottle::load_config(paths, bottle_name)?;
+    let global = Config::load(paths)?;
     let rt_name = if cfg.runtime.is_empty() {
         runtime::default_name(paths)?.ok_or_else(|| Error::NotFound("runtime: none installed".into()))?
     } else {
@@ -158,7 +160,7 @@ pub fn plan(
     wine_args.extend(args.iter().cloned());
 
     let (program_path, argv, sandbox_profile) = if cfg.sandbox && !debug.no_sandbox {
-        let text = sandbox::profile(paths, bottle_name, &cfg, &rt, session_dir);
+        let text = sandbox::profile(paths, bottle_name, &cfg, &rt, session_dir, &global.sandbox);
         let sb = session_dir.join("sandbox.sb");
         fs::write(&sb, &text)?;
         let mut argv = vec!["-f".to_string(), sb.display().to_string(), rt.wine.display().to_string()];

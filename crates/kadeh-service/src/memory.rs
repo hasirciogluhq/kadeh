@@ -1,30 +1,15 @@
 //! System memory: `kern.memorystatus_level`, swap usage and RAM size, plus pressure levels.
 
-use kadeh_proto::MemoryPressure;
 use tokio::process::Command;
 
-/// Below this percentage of "available" memory the pressure level is `Warn`.
-pub const WARN_FREE_PERCENT: u32 = 25;
-/// Below this percentage the pressure level is `Critical`; helpers get killed under `KillHelpers`.
-pub const CRITICAL_FREE_PERCENT: u32 = 12;
-/// How often the monitor samples memory.
-pub const SAMPLE_INTERVAL_SECS: u64 = 4;
+// Thresholds and the sample interval are `[memory]` in config.toml; see
+// `kadeh_core::config::MemoryConfig::pressure_for`.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemSample {
     pub free_percent: u32,
     pub swap_used_bytes: u64,
     pub total_bytes: u64,
-}
-
-pub fn pressure_for(free_percent: u32) -> MemoryPressure {
-    if free_percent < CRITICAL_FREE_PERCENT {
-        MemoryPressure::Critical
-    } else if free_percent < WARN_FREE_PERCENT {
-        MemoryPressure::Warn
-    } else {
-        MemoryPressure::Normal
-    }
 }
 
 /// Read the three values with one `sysctl -n` call. Output order: the three keys, one per line.
@@ -81,13 +66,6 @@ pub fn release_malloc_caches() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pressure_thresholds() {
-        assert_eq!(pressure_for(60), MemoryPressure::Normal);
-        assert_eq!(pressure_for(24), MemoryPressure::Warn);
-        assert_eq!(pressure_for(11), MemoryPressure::Critical);
-    }
 
     #[test]
     fn parses_sysctl_output() {
