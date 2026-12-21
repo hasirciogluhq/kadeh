@@ -90,8 +90,14 @@ impl App {
     }
 }
 
-/// Start `<this exe> service run` detached: own session, stdin closed, output to the service log.
+/// Start the service. With a LaunchAgent installed and loaded, launchd owns the service, so
+/// the job is kickstarted instead (a second instance would keep launchd's copy failing).
+/// Otherwise start `<this exe> service run` detached: own session, stdin closed, output to the
+/// service log.
 pub fn spawn_service(paths: &Paths) -> anyhow::Result<()> {
+    if kadeh_service::launchd_start(paths).context("starting the service through launchd")? {
+        return Ok(());
+    }
     std::fs::create_dir_all(paths.logs()).context("creating the logs directory")?;
     let log = OpenOptions::new()
         .create(true)

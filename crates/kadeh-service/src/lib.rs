@@ -69,6 +69,7 @@ pub fn resolve_mcp_addr(config: &Config, flag: Option<SocketAddr>, disabled: boo
 }
 
 /// Run the service in the foreground until `Shutdown`, SIGINT or SIGTERM.
+/// SIGHUP stops it without killing managed processes.
 /// Fails if another instance already answers on the socket, or if config.toml does not load.
 pub async fn serve(opts: ServiceOptions) -> anyhow::Result<()> {
     let paths = opts.paths.clone();
@@ -83,7 +84,15 @@ pub async fn serve(opts: ServiceOptions) -> anyhow::Result<()> {
     let probe = kadeh_proto::Client::new(paths.socket());
     let ping_timeout = Duration::from_secs(config.watchdog.ping_timeout_secs);
     if matches!(tokio::time::timeout(ping_timeout, probe.is_up()).await, Ok(true)) {
-        anyhow::bail!("kadeh service already answers on {}", paths.socket().display());
+        let msg = format!("kadeh service already answers on {}", paths.socket().display());
+        if started_by_launchd() {
+            // Exit 0: with `KeepAlive/SuccessfulExit=false` launchd does not respawn this in a
+            // loop. The watchdog stops the other instance and kickstarts the job.
+            tracing::warn!("{msg}; launchd's instance steps aside until the watchdog hands the service back");
+            eprintln!("{msg}; launchd's instance exits quietly, the watchdog will hand the service back to launchd");
+            return Ok(());
+        }
+        anyhow::bail!(msg);
     }
     let _ = fs::remove_file(paths.socket());
     let listener = tokio::net::UnixListener::bind(paths.socket())
@@ -112,6 +121,7 @@ pub async fn serve(opts: ServiceOptions) -> anyhow::Result<()> {
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut usr1 = signal(SignalKind::user_defined1())?;
+    let mut hup = signal(SignalKind::hangup())?;
     let stopped = server::wait_flag(dispatcher.inner.shutdown.subscribe());
     tokio::pin!(stopped);
     loop {
@@ -124,6 +134,13 @@ pub async fn serve(opts: ServiceOptions) -> anyhow::Result<()> {
             _ = interrupt.recv() => {
                 tracing::info!("SIGINT: stopping; managed processes are killed");
                 dispatcher.shutdown().await;
+                break;
+            }
+            _ = hup.recv() => {
+                // Used by `service install` and the watchdog to replace this instance:
+                // managed processes keep running and the next instance re-adopts them.
+                tracing::info!("SIGHUP: stopping; managed processes keep running");
+                let _ = dispatcher.inner.shutdown.send(true);
                 break;
             }
             _ = usr1.recv() => {
@@ -198,10 +215,30 @@ pub fn launchd_plist(exe: &Path, paths: &Paths) -> String {
 }
 
 /// Write both plists to `~/Library/LaunchAgents` and `launchctl bootstrap gui/<uid>` them.
+/// A running service (launchd's or not) is first stopped with SIGHUP so managed Wine processes
+/// survive, and the call returns once launchd's own instance answers.
 /// Returns the service plist path.
 pub fn launchd_install(exe: &Path, paths: &Paths) -> anyhow::Result<PathBuf> {
     let dir = launchd::agents_dir()?;
     launchd::install_into(&dir, exe, paths, true)
+}
+
+/// True when launchd started this process (`XPC_SERVICE_NAME` is the job label).
+fn started_by_launchd() -> bool {
+    std::env::var("XPC_SERVICE_NAME").is_ok_and(|v| v == LAUNCHD_LABEL)
+}
+
+pub use launchd::LaunchdSummary;
+
+/// How the service with this pid (when running) relates to the launchd job of this home.
+pub fn launchd_summary(paths: &Paths, service_pid: Option<u32>) -> LaunchdSummary {
+    launchd::summary(paths, service_pid)
+}
+
+/// Start the service through its LaunchAgent (`launchctl kickstart`, only when the job is not
+/// already running). `Ok(false)`: no LaunchAgent of this home is loaded; start it directly.
+pub fn launchd_start(paths: &Paths) -> anyhow::Result<bool> {
+    launchd::start(paths)
 }
 
 /// `launchctl bootout` and delete the plists (service and watchdog).

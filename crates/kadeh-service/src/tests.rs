@@ -819,6 +819,48 @@ fn mcp_address_follows_flag_then_config() {
     assert_eq!(crate::resolve_mcp_addr(&config, Some(flag), false), Some(flag));
 }
 
+/// SIGHUP is how `service install` and the watchdog replace an instance: it leaves, removes
+/// its socket and pid file, and (unlike SIGTERM) does not kill managed processes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sighup_stops_the_service_cleanly() {
+    let root = temp_root("hup");
+    let paths = Paths::at(&root);
+    let opts = crate::ServiceOptions { paths: paths.clone(), mcp_addr: None, log_to_stderr: false };
+    let handle = tokio::spawn(crate::serve(opts));
+    let client = Client::new(paths.socket());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !client.is_up().await {
+        assert!(Instant::now() < deadline, "service did not start");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // SAFETY: the service task has installed its SIGHUP handler (it answers), so the signal
+    // is delivered to it and does not terminate the test process.
+    unsafe { libc::kill(std::process::id() as libc::pid_t, libc::SIGHUP) };
+    let res = tokio::time::timeout(Duration::from_secs(10), handle).await.expect("serve returns").unwrap();
+    assert!(res.is_ok(), "{res:?}");
+    assert!(!paths.socket().exists());
+    assert!(!paths.pid_file().exists());
+}
+
+/// A second `service run` fails loudly by hand, but under launchd it exits 0 so that
+/// `KeepAlive/SuccessfulExit=false` does not respawn it in a loop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn second_instance_steps_aside_under_launchd_and_fails_by_hand() {
+    let root = temp_root("twice");
+    let svc = start_svc(&root).await;
+    let opts = || crate::ServiceOptions { paths: svc.paths.clone(), mcp_addr: None, log_to_stderr: false };
+    let by_hand = crate::serve(opts()).await;
+    assert!(by_hand.is_err_and(|e| e.to_string().contains("already answers")));
+    // SAFETY: only this test sets the variable; other tests do not read it.
+    unsafe { std::env::set_var("XPC_SERVICE_NAME", crate::LAUNCHD_LABEL) };
+    let under_launchd = crate::serve(opts()).await;
+    unsafe { std::env::remove_var("XPC_SERVICE_NAME") };
+    assert!(under_launchd.is_ok(), "{under_launchd:?}");
+    // The first instance is untouched.
+    assert!(svc.client.is_up().await);
+    svc.accept.abort();
+}
+
 #[test]
 fn serve_refuses_an_unknown_config_key_before_binding() {
     let root = temp_root("cfg-serve");

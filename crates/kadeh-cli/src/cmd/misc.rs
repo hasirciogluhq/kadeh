@@ -28,6 +28,11 @@ pub async fn doctor(app: &App) -> Result<i32> {
             })
             .collect();
         print!("{}", out::table(&["STATUS", "CHECK", "DETAIL"], &rows));
+        if let Ok(Reply::Status(s)) = app.call(Request::Status).await {
+            let summary = kadeh_service::launchd_summary(&app.paths, Some(s.pid));
+            let mark = if summary.managed { out::green("ok") } else { out::yellow("warn") };
+            println!("{mark} service: {}", summary.describe(Some(s.pid)));
+        }
     }
     let failed = report.checks.iter().any(|c| c.status == kadeh_proto::CheckStatus::Fail);
     Ok(if failed { 1 } else { 0 })

@@ -93,6 +93,7 @@ async fn status(app: &App) -> Result<i32> {
     println!("  log        {}", s.log_file.display());
     println!("  mcp        {}", s.mcp_url.as_deref().unwrap_or("disabled"));
     println!("  processes  {} running", s.processes_running);
+    println!("  launchd    {}", kadeh_service::launchd_summary(&app.paths, Some(s.pid)).describe(Some(s.pid)));
     Ok(0)
 }
 
@@ -143,7 +144,7 @@ fn install(app: &App) -> Result<i32> {
     println!("{}", out::bold("LaunchAgent to write (service; the watchdog plist is written next to it):"));
     println!("{plist}");
     let written = kadeh_service::launchd_install(&exe, &app.paths)?;
-    println!("installed {}", written.display());
+    println!("installed {} (launchd's service instance answers; managed processes were kept)", written.display());
     Ok(0)
 }
 

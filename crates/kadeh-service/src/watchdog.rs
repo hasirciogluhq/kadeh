@@ -19,6 +19,7 @@ use kadeh_core::config::{Config, WatchdogConfig};
 use kadeh_core::Paths;
 use kadeh_proto::{ClientFrame, Reply, Request, ServerFrame};
 
+use crate::launchd;
 use crate::util::{now, pid_running, ts_string};
 use crate::WatchdogReport;
 
@@ -49,7 +50,10 @@ pub fn watchdog_once(exe: &Path, paths: &Paths) -> anyhow::Result<WatchdogReport
             report.ping_ms = Some(ms);
             report.service_rss_bytes = rss_of(pid);
             let limit = wd.service_rss_limit_mb * MIB;
-            if let Some(rss) = report.service_rss_bytes.filter(|r| *r > limit) {
+            let summary = launchd::summary(paths, Some(pid));
+            if summary.loaded && !summary.managed {
+                hand_back_to_launchd(paths, pid, &mut report, wd);
+            } else if let Some(rss) = report.service_rss_bytes.filter(|r| *r > limit) {
                 act(
                     paths,
                     &mut report,
@@ -76,6 +80,11 @@ pub fn watchdog_once(exe: &Path, paths: &Paths) -> anyhow::Result<WatchdogReport
                 }
                 None => act(paths, &mut report, "no live service process".into()),
             }
+            // launchd's own instance may be the hung one while the pid file names another.
+            if let Some(job_pid) = launchd::summary(paths, None).job_pid.filter(|p| pid_running(*p) && Some(*p) != stale) {
+                act(paths, &mut report, format!("SIGKILL launchd's service pid {job_pid} (does not answer)"));
+                kill_and_wait(job_pid, wd);
+            }
             restart(exe, paths, None, &mut report, wd)?;
         }
     }
@@ -95,23 +104,34 @@ fn restart(
     if let Some(pid) = old_pid {
         kill_and_wait(pid, wd);
     }
-    let mut cmd = Command::new(exe);
-    cmd.args(["service", "run"])
-        .env("KADEH_HOME", &paths.root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    // SAFETY: setsid is async-signal-safe; the child leaves the watchdog's session.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
-    match cmd.spawn() {
-        Ok(child) => act(paths, report, format!("started service (pid {})", child.id())),
+    // With a LaunchAgent installed, launchd owns the service: ask it to start the job. A
+    // second instance started here would hold the socket and launchd's copy would fail.
+    match launchd::start(paths) {
+        Ok(true) => act(paths, report, "asked launchd to start the service (launchctl kickstart)".into()),
+        Ok(false) => {
+            let mut cmd = Command::new(exe);
+            cmd.args(["service", "run"])
+                .env("KADEH_HOME", &paths.root)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            // SAFETY: setsid is async-signal-safe; the child leaves the watchdog's session.
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc::setsid();
+                    Ok(())
+                });
+            }
+            match cmd.spawn() {
+                Ok(child) => act(paths, report, format!("started service (pid {})", child.id())),
+                Err(e) => {
+                    act(paths, report, format!("cannot start service: {e}"));
+                    return Ok(());
+                }
+            }
+        }
         Err(e) => {
-            act(paths, report, format!("cannot start service: {e}"));
+            act(paths, report, format!("cannot start the service through launchd: {e}"));
             return Ok(());
         }
     }
@@ -141,8 +161,53 @@ fn kill_and_wait(pid: u32, wd: &WatchdogConfig) {
     }
 }
 
+/// Stop a service instance without touching its managed Wine processes: SIGHUP makes it leave
+/// cleanly (SIGTERM would kill them), SIGKILL after `wait` for an instance that does not.
+pub(crate) fn stop_keeping_children(pid: u32, wait: Duration) {
+    // SAFETY: plain syscall; a stale pid only yields ESRCH.
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGHUP) };
+    let deadline = Instant::now() + wait;
+    while pid_running(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if pid_running(pid) {
+        // SAFETY: as above.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while pid_running(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// A service that answers although launchd's own job runs another pid (or none): a stray
+/// started by an autostart or an old watchdog. Stop it and let launchd start its instance.
+fn hand_back_to_launchd(paths: &Paths, stray: u32, report: &mut WatchdogReport, wd: &WatchdogConfig) {
+    act(paths, report, format!("service pid {stray} is not launchd's instance: handing the service back to launchd"));
+    stop_keeping_children(stray, Duration::from_secs(wd.kill_wait_secs.max(5)));
+    let _ = fs::remove_file(paths.socket());
+    let _ = fs::remove_file(paths.pid_file());
+    match launchd::start(paths) {
+        Ok(_) => {}
+        Err(e) => act(paths, report, format!("cannot start the service through launchd: {e}")),
+    }
+    let deadline = Instant::now() + Duration::from_secs(wd.start_wait_secs);
+    let ping_timeout = Duration::from_secs(wd.ping_timeout_secs);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(500));
+        if let Ok((pid, ms)) = ping(&paths.socket(), ping_timeout) {
+            report.service_alive = true;
+            report.ping_ms = Some(ms);
+            report.service_rss_bytes = rss_of(pid);
+            act(paths, report, format!("launchd's service answers (pid {pid}, {ms} ms)"));
+            return;
+        }
+    }
+    act(paths, report, format!("launchd's service did not answer within {} s", wd.start_wait_secs));
+}
+
 /// One `Ping` with a timeout on connect, write and read. Returns the service pid and latency.
-fn ping(socket: &Path, timeout: Duration) -> Result<(u32, u64), String> {
+pub(crate) fn ping(socket: &Path, timeout: Duration) -> Result<(u32, u64), String> {
     let start = Instant::now();
     let mut stream = UnixStream::connect(socket).map_err(|e| format!("connect: {e}"))?;
     stream.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
