@@ -19,6 +19,11 @@ const ENV_BIN: &str = "/usr/bin/env";
 /// Programs that keep Wine's own d3d DLLs when D3DMetal is on (colon-separated file names).
 const D3DMETAL_EXCLUDE: &str = "steamwebhelper.exe";
 
+/// WINE_APPEND_CMDLINE rules (`file.exe=args`, `|`-separated). Steam's web view draws a
+/// black window when it runs its own GPU process under Wine, so it renders in-process
+/// without the GPU and without Chromium's sandbox.
+const APPEND_CMDLINE: &str = "steamwebhelper.exe=--no-sandbox --in-process-gpu --disable-gpu";
+
 #[derive(Debug, Clone)]
 pub struct LaunchPlan {
     /// `/usr/bin/sandbox-exec` (args start with `-f <profile> /usr/bin/env DYLD_...=... <wine> ...`)
@@ -202,6 +207,8 @@ pub fn plan_with_config(
     let mut env = wine_env(&rt, &prefix, &home, &tmp, &winedebug, &overrides.join(";"));
     env.extend(setup.env.clone());
     env.extend(d3dmetal_env(cfg, &rt));
+    // kadeh-wine appends these to matching programs' command lines (a bottle's env wins).
+    env.insert("WINE_APPEND_CMDLINE".into(), APPEND_CMDLINE.into());
     if cfg.avx {
         env.insert("ROSETTA_ADVERTISE_AVX".into(), "1".into());
     }
