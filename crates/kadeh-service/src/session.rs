@@ -72,10 +72,10 @@ const NEXT_ID_FILE: &str = "next_id";
 /// The next free session id. Persisted in `sessions/next_id`, so ids never repeat across
 /// restarts. Falls back to the highest existing session dir + 1.
 pub fn load_next_id(paths: &Paths) -> u64 {
-    if let Ok(text) = fs::read_to_string(paths.sessions().join(NEXT_ID_FILE)) {
-        if let Ok(n) = text.trim().parse::<u64>() {
-            return n.max(1);
-        }
+    if let Ok(text) = fs::read_to_string(paths.sessions().join(NEXT_ID_FILE))
+        && let Ok(n) = text.trim().parse::<u64>()
+    {
+        return n.max(1);
     }
     list(paths).last().map(|(id, _)| id + 1).unwrap_or(1)
 }
@@ -133,10 +133,10 @@ pub fn read_logs(dir: &Path, stream: LogStreamSel, tail: usize, grep: Option<&st
         if stream != LogStreamSel::Both && parsed.stream != stream {
             continue;
         }
-        if let Some(n) = &needle {
-            if !parsed.line.to_lowercase().contains(n) {
-                continue;
-            }
+        if let Some(n) = &needle
+            && !parsed.line.to_lowercase().contains(n)
+        {
+            continue;
         }
         if out.len() == tail {
             out.pop_front();

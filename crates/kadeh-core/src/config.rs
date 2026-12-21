@@ -24,7 +24,7 @@ const DEFAULT_TEMPLATE: &str = include_str!("config_default.toml");
 const COMMENTED_RUNTIME_LINE: &str = "# default_runtime = \"<name>\"";
 
 /// Every setting. Missing keys take the `Default` values; unknown keys are errors.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     /// Runtime for new bottles. `None`: the most recently installed runtime.
@@ -93,7 +93,7 @@ pub struct ProcessesConfig {
     pub sc_timeout_secs: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SandboxConfig {
     pub extra_read: Vec<PathBuf>,
@@ -110,22 +110,6 @@ pub struct RuntimeConfig {
     pub download_timeout_secs: u64,
     pub unpack_timeout_secs: u64,
     pub template_timeout_secs: u64,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            default_runtime: None,
-            service: ServiceConfig::default(),
-            mcp: McpConfig::default(),
-            memory: MemoryConfig::default(),
-            watchdog: WatchdogConfig::default(),
-            processes: ProcessesConfig::default(),
-            sandbox: SandboxConfig::default(),
-            runtime: RuntimeConfig::default(),
-            profiles: BTreeMap::new(),
-        }
-    }
 }
 
 impl Default for ServiceConfig {
@@ -194,12 +178,6 @@ impl Default for ProcessesConfig {
             event_buffer: 4096,
             sc_timeout_secs: 60,
         }
-    }
-}
-
-impl Default for SandboxConfig {
-    fn default() -> Self {
-        Self { extra_read: Vec::new(), extra_write: Vec::new(), extra_exec: Vec::new(), trace_by_default: false }
     }
 }
 

@@ -88,10 +88,10 @@ fn unset(app: &App, key: &str) -> Result<i32> {
 /// Tell the person when an environment variable hides the value they just wrote.
 fn report_overrides(app: &App, key: &str) -> Result<()> {
     for (info, source) in settings::sources(&app.paths)? {
-        if info.key == key {
-            if let settings::Source::Env(name) = source {
-                println!("{}", out::yellow(format!("note: {name} is set and overrides this value in this shell")));
-            }
+        if info.key == key
+            && let settings::Source::Env(name) = source
+        {
+            println!("{}", out::yellow(format!("note: {name} is set and overrides this value in this shell")));
         }
     }
     Ok(())

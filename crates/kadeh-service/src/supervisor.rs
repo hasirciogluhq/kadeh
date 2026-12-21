@@ -233,10 +233,10 @@ pub(crate) async fn launch(inner: &Arc<Inner>, s: Spawn) -> Result<ProcessInfo, 
     let dir = inner.paths.session(s.id);
     fs::write(dir.join("command.txt"), session::command_text(&s.plan)).map_err(internal)?;
     fs::write(dir.join("env.txt"), session::env_text(&s.plan.env)).map_err(internal)?;
-    if let Some(profile) = &s.plan.sandbox_profile {
-        if !dir.join("sandbox.sb").exists() {
-            fs::write(dir.join("sandbox.sb"), profile).map_err(internal)?;
-        }
+    if let Some(profile) = &s.plan.sandbox_profile
+        && !dir.join("sandbox.sb").exists()
+    {
+        fs::write(dir.join("sandbox.sb"), profile).map_err(internal)?;
     }
     let plan = s.plan.clone();
     tokio::task::spawn_blocking(move || launch::apply_imports(&plan))

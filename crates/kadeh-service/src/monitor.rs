@@ -31,7 +31,7 @@ pub(crate) fn spawn(inner: Arc<Inner>) {
             if let Err(e) = refresh_tree(&inner).await {
                 tracing::debug!(error = %e, "process table unavailable");
             }
-            if n % samples_every == 0 {
+            if n.is_multiple_of(samples_every) {
                 sample_memory(&inner).await;
                 enforce(&inner);
             }
@@ -309,11 +309,11 @@ fn kill_helper(st: &mut State, h: &HostProcess, reason: &str, events: &mut Vec<k
 /// Append a kadeh-authored line to the process's `combined.log` so `Diagnose` sees it.
 fn log_to_process(st: &mut State, id: ProcessId, msg: &str) {
     use std::io::Write;
-    if let Some(m) = st.procs.get_mut(&id) {
-        if let Some(f) = m.combined.as_mut() {
-            let ts = crate::util::now();
-            let _ = f.write_all(session::combined_line(&ts, kadeh_proto::LogStreamSel::Stderr, &format!("kadeh: {msg}")).as_bytes());
-        }
+    if let Some(m) = st.procs.get_mut(&id)
+        && let Some(f) = m.combined.as_mut()
+    {
+        let ts = crate::util::now();
+        let _ = f.write_all(session::combined_line(&ts, kadeh_proto::LogStreamSel::Stderr, &format!("kadeh: {msg}")).as_bytes());
     }
 }
 
@@ -331,8 +331,10 @@ mod tests {
             process_id: Some(1),
             bottle: Some("cs2".into()),
         };
-        let mut st = State::default();
-        st.host = vec![mk(10, "cs2.exe", 9 << 30), mk(11, "steamwebhelper.exe", 2 << 30), mk(12, "steamwebhelper.exe", 3 << 30), mk(13, "steam.exe", 4 << 30)];
+        let st = State {
+            host: vec![mk(10, "cs2.exe", 9 << 30), mk(11, "steamwebhelper.exe", 2 << 30), mk(12, "steamwebhelper.exe", 3 << 30), mk(13, "steam.exe", 4 << 30)],
+            ..Default::default()
+        };
         let cfg = BottleConfig { kill_first: vec!["SteamWebHelper.exe".into()], ..Default::default() };
         let roots = HashSet::from([10u32]);
         let pick = pick_helper(&st, "cs2", &cfg, &roots).unwrap();
