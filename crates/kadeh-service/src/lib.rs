@@ -16,6 +16,7 @@ mod dispatch;
 #[cfg(test)]
 mod tests;
 mod diagnose;
+mod external;
 mod launchd;
 mod logging;
 mod memory;

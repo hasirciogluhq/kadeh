@@ -32,6 +32,9 @@ pub struct SessionMeta {
     pub wineserver: PathBuf,
     pub prefix: PathBuf,
     pub env: BTreeMap<String, String>,
+    /// Adopted from the prefix, not launched by the service.
+    #[serde(default)]
+    pub external: bool,
 }
 
 pub fn write_meta(dir: &Path, meta: &SessionMeta) -> std::io::Result<()> {

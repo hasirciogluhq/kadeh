@@ -45,6 +45,9 @@ pub(crate) async fn refresh_tree(inner: &Arc<Inner>) -> std::io::Result<()> {
     let rows = tree::table().await?;
     let children = tree::children_map(&rows);
     let by_pid: HashMap<u32, &PsRow> = rows.iter().map(|r| (r.pid, r)).collect();
+    // Programs in a known bottle that no managed process owns get an entry first, so the
+    // loop below measures them like any other process.
+    crate::external::adopt_unowned(inner, &rows);
     let mut owners = HashMap::new();
     let mut host = Vec::new();
     let mut st = inner.state_lock();

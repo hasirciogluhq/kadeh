@@ -447,12 +447,192 @@ async fn process_gone_while_service_was_down_is_marked_ended() {
         wineserver: PathBuf::new(),
         prefix: PathBuf::new(),
         env: BTreeMap::new(),
+        external: false,
     };
     session::write_meta(&dir, &meta).unwrap();
     let d = Dispatcher::new(paths);
     assert_eq!(d.start().await, 0);
     let back = session::read_meta(&dir).unwrap();
     assert_eq!(back.process.state, ProcessState::Exited { code: None, signal: None });
+}
+
+/// Start `sleep` detached to ppid 1 with a Wine-style argv (`C:\...exe`) and the given cwd,
+/// like Steam relaunching itself through start.exe. Returns its pid.
+fn spawn_detached_wine(cwd: &Path, exe: &str, pid_file: &Path) -> u32 {
+    let status = Command::new("/bin/bash")
+        .arg("-c")
+        .arg(r#"cd "$1" && (exec -a "$2" sleep 60 >/dev/null 2>&1 & echo $! > "$3")"#)
+        .arg("bash")
+        .arg(cwd)
+        .arg(exe)
+        .arg(pid_file)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(text) = fs::read_to_string(pid_file)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            return pid;
+        }
+        assert!(Instant::now() < deadline, "no pid written");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A bottle with a prefix whose drive_c exists, as `kadeh bottle create` leaves it.
+fn make_bottle(paths: &Paths, name: &str) -> PathBuf {
+    kadeh_core::bottle::save_config(paths, name, &BottleConfig::default()).unwrap();
+    let drive_c = paths.bottle_prefix(name).join("drive_c");
+    fs::create_dir_all(&drive_c).unwrap();
+    fs::canonicalize(&drive_c).unwrap()
+}
+
+async fn process_list(client: &Client) -> Vec<ProcessInfo> {
+    match call(client, Request::ProcessList).await {
+        Reply::Processes(p) => p,
+        other => panic!("unexpected reply {other:?}"),
+    }
+}
+
+/// Steam exits with code 42 after an update and starts a fresh steam.exe detached to ppid 1.
+/// The root kadeh launched is gone, nothing else is managed, and the new steam.exe must still
+/// be listed under its bottle (found by its cwd in the prefix), with `mem` and `kill` working.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wine_process_without_a_record_is_listed_as_external() {
+    let root = temp_root("ext");
+    let svc = start_svc(&root).await;
+    let drive_c = make_bottle(&svc.paths, "ext");
+    let pid = spawn_detached_wine(&drive_c, r"C:\Program Files (x86)\Steam\steam.exe", &root.join("pid"));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let entry = loop {
+        let list = process_list(&svc.client).await;
+        if let Some(p) = list.iter().find(|p| p.pid == Some(pid)) {
+            break p.clone();
+        }
+        assert!(Instant::now() < deadline, "no entry for the unowned steam.exe: {list:?}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(entry.bottle, "ext");
+    assert_eq!(entry.program, "steam.exe (external)");
+    assert_eq!(entry.state, ProcessState::Running);
+
+    // `mem` sees it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let mem = match call(&svc.client, Request::Memory).await {
+            Reply::Memory(m) => m,
+            other => panic!("unexpected reply {other:?}"),
+        };
+        if mem.top.iter().any(|h| h.pid == pid && h.bottle.as_deref() == Some("ext")) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "not in memory top: {:?}", mem.top);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    // `kill` stops it and ends the entry.
+    assert!(matches!(call(&svc.client, Request::Kill { target: KillTarget::Process(entry.id) }).await, Reply::Ok));
+    let info = wait_state(&svc.client, entry.id, 10, is_terminal).await;
+    assert_eq!(info.state, ProcessState::Killed);
+    assert!(!util::pid_running(pid));
+    svc.accept.abort();
+}
+
+/// Wine programs outside every known prefix, and idle prefixes (only Wine's own helpers), get
+/// no entry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unrelated_and_helper_only_processes_get_no_entry() {
+    let root = temp_root("noext");
+    let svc = start_svc(&root).await;
+    let drive_c = make_bottle(&svc.paths, "idle");
+    let elsewhere = root.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let a = spawn_detached_wine(&drive_c, r"C:\windows\system32\services.exe", &root.join("pid-a"));
+    let b = spawn_detached_wine(&elsewhere, r"C:\Games\game.exe", &root.join("pid-b"));
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let list = process_list(&svc.client).await;
+    assert!(list.is_empty(), "{list:?}");
+    util::signal(a as i32, libc::SIGKILL);
+    util::signal(b as i32, libc::SIGKILL);
+    svc.accept.abort();
+}
+
+/// An external entry survives a service restart: the new run re-adopts it from `meta.json`,
+/// and it never signals the (unrelated) process group of the pid.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn external_entry_is_readopted_after_a_restart() {
+    let root = temp_root("extre");
+    let svc = start_svc(&root).await;
+    let drive_c = make_bottle(&svc.paths, "extre");
+    let pid = spawn_detached_wine(&drive_c, r"C:\Program Files (x86)\Steam\steam.exe", &root.join("pid"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let id = loop {
+        if let Some(p) = process_list(&svc.client).await.iter().find(|p| p.pid == Some(pid)) {
+            break p.id;
+        }
+        assert!(Instant::now() < deadline, "no external entry");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    svc.accept.abort();
+
+    let second = Dispatcher::new(Paths::at(&root));
+    assert_eq!(second.start().await, 1);
+    {
+        let st = second.inner.state_lock();
+        let m = st.procs.get(&id).unwrap();
+        assert!(m.external);
+        assert_eq!(m.pgid, None);
+        assert_eq!(m.info.state, ProcessState::Running);
+    }
+    util::signal(pid as i32, libc::SIGKILL);
+}
+
+/// Wine rewrites argv to a bare Windows path, which has no "wine" in it. A managed process
+/// recorded in `meta.json` must still be recognized and re-adopted after a service restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn windows_style_argv_is_readopted_by_a_new_service_run() {
+    let root = temp_root("winargv");
+    let paths = Paths::at(&root);
+    let drive_c = make_bottle(&paths, "wa");
+    let pid = spawn_detached_wine(&drive_c, r"C:\Program Files (x86)\Steam\steam.exe", &root.join("pid"));
+    let dir = paths.session(4);
+    fs::create_dir_all(&dir).unwrap();
+    let meta = session::SessionMeta {
+        process: ProcessInfo {
+            id: 4,
+            bottle: "wa".into(),
+            program: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+            args: vec![],
+            pid: Some(pid),
+            state: ProcessState::Running,
+            started_at: chrono::Utc::now(),
+            ended_at: None,
+            session_dir: dir.clone(),
+            winedebug: String::new(),
+            sandboxed: false,
+            rss_bytes: None,
+            children: vec![],
+            restarts: 0,
+        },
+        config: BottleConfig::default(),
+        keepalive: false,
+        trace: false,
+        pgid: None,
+        wineserver: PathBuf::new(),
+        prefix: paths.bottle_prefix("wa"),
+        env: BTreeMap::new(),
+        external: false,
+    };
+    session::write_meta(&dir, &meta).unwrap();
+    let d = Dispatcher::new(paths);
+    assert_eq!(d.start().await, 1);
+    assert_eq!(d.inner.state_lock().procs.get(&4).unwrap().info.state, ProcessState::Running);
+    util::signal(pid as i32, libc::SIGKILL);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

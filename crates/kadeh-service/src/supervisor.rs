@@ -92,6 +92,9 @@ pub(crate) struct Managed {
     pub stop_tails: watch::Sender<bool>,
     pub last_meta: Instant,
     pub limit_exceeded: bool,
+    /// Found running in the bottle's prefix without a launch by this service (see `external`).
+    /// It has no process group of its own, so kill signals the listed pids only.
+    pub external: bool,
 }
 
 impl Managed {
@@ -109,6 +112,7 @@ impl Managed {
             wineserver: self.wineserver.clone(),
             prefix: self.prefix.clone(),
             env: self.env.clone(),
+            external: self.external,
         }
     }
 
@@ -288,6 +292,7 @@ pub(crate) async fn start(inner: &Arc<Inner>, s: Spawn) -> ProcessInfo {
         stop_tails: stop_tx,
         last_meta: Instant::now(),
         limit_exceeded: false,
+        external: false,
     };
     match spawned {
         Ok(child) => {
@@ -316,7 +321,7 @@ pub(crate) async fn start(inner: &Arc<Inner>, s: Spawn) -> ProcessInfo {
     info
 }
 
-fn spawn_tails(
+pub(crate) fn spawn_tails(
     inner: &Arc<Inner>,
     id: ProcessId,
     dir: &Path,
@@ -410,7 +415,7 @@ fn emit_line(inner: &Inner, id: ProcessId, stream: LogStreamSel, raw: &[u8]) {
 }
 
 /// Wait for the child; restart it when the policy says so. Then finish the process.
-async fn supervise(
+pub(crate) async fn supervise(
     inner: Arc<Inner>,
     id: ProcessId,
     child: Option<Child>,
@@ -723,8 +728,11 @@ pub(crate) async fn adopt_all(inner: &Arc<Inner>) -> usize {
         }
         let alive = match meta.process.pid {
             Some(pid) if util::pid_alive(pid) => {
-                let args = tree::args_of(pid).await.to_ascii_lowercase();
-                args.contains("wine") || args.contains("sandbox-exec")
+                // Wine rewrites its argv to a bare Windows path (`C:\...\steam.exe`), which
+                // has no "wine" in it, so that form counts too.
+                let args = tree::args_of(pid).await;
+                let lower = args.to_ascii_lowercase();
+                lower.contains("wine") || lower.contains("sandbox-exec") || tree::looks_like_wine(&args)
             }
             _ => false,
         };
@@ -746,7 +754,7 @@ pub(crate) async fn adopt_all(inner: &Arc<Inner>) -> usize {
             config: meta.config.clone(),
             keepalive: meta.keepalive,
             trace: meta.trace,
-            pgid: meta.pgid.or_else(|| util::pgid_of(pid)),
+            pgid: if meta.external { None } else { meta.pgid.or_else(|| util::pgid_of(pid)) },
             wineserver: meta.wineserver.clone(),
             prefix: meta.prefix.clone(),
             env: meta.env.clone(),
@@ -760,6 +768,7 @@ pub(crate) async fn adopt_all(inner: &Arc<Inner>) -> usize {
             stop_tails: stop_tx,
             last_meta: Instant::now(),
             limit_exceeded: false,
+            external: meta.external,
         };
         let bottle = m.info.bottle.clone();
         let tails = spawn_tails(inner, id, &dir, &m.stop_tails, true);
