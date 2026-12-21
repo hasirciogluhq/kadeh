@@ -16,6 +16,9 @@ use crate::complete;
     name = "kadeh",
     version,
     about,
+    after_help = "Docs: docs/README.md\n\
+                  Settings and env vars: docs/bottle-settings.md, docs/environment.md\n\
+                  Example: kadeh bottle set cs2 env.MTL_HUD_ENABLED=1",
     disable_help_subcommand = true,
     subcommand_required = true,
     arg_required_else_help = true
@@ -247,6 +250,8 @@ pub enum BottleCmd {
         name: String,
     },
     /// Set configuration keys, e.g. `graphics=d3dmetal network=false env.FOO=bar`.
+    #[command(after_help = "Settings and env vars: docs/bottle-settings.md, docs/environment.md\n\
+                            Example: kadeh bottle set cs2 env.MTL_HUD_ENABLED=1")]
     Set {
         /// Bottle name.
         #[arg(add = ArgValueCandidates::new(complete::bottle_names))]

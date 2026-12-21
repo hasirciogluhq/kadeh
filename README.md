@@ -11,6 +11,10 @@ Status: early work in progress.
 
 kadeh does not ship Wine, D3DMetal or any Apple software. It downloads Wine builds and copies D3DMetal from your own Game Porting Toolkit install.
 
+## Documentation
+
+See [docs/README.md](docs/README.md): commands, bottle settings, environment variables, config, graphics and troubleshooting.
+
 ## License
 
 [PolyForm Strict 1.0.0](LICENSE.md): you may use kadeh for noncommercial purposes. You may not distribute it, modify it, or build new works on it.
