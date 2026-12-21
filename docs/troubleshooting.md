@@ -27,12 +27,15 @@ If you still see a black window:
 
 ## Steam stuck at "loading user data" (kadeh-wine runtime)
 
-Open issue on the kadeh-wine runtime: Steam signs in but does not get past "loading user data".
+Fixed in kadeh-wine 8f0a225. A runtime whose Windows-side DLLs were built with clang (llvm-mingw) hangs
+here: `GetLogicalDrives` never returns, so Steam never finishes loading its library folders. Rebuild the
+runtime with kadeh-wine's `scripts/build.sh`, which now compiles the Windows side with mingw-w64 GCC.
 
 - Look at the Steam log inside the bottle:
   `<home>/bottles/<name>/prefix/drive_c/Program Files (x86)/Steam/logs/steamui_login.txt`
   (`<home>` is `~/Library/Application Support/kadeh` unless `KADEH_HOME` is set).
-- Workaround: use another runtime for that bottle.
+  A good start ends with `SetLoginState: Success` and `I=0`.
+- Until the runtime is rebuilt, use another runtime for that bottle:
 
 ```sh
 kadeh runtime list
