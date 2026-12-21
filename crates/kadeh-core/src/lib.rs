@@ -3,8 +3,11 @@
 //! The service calls these functions from `tokio::task::spawn_blocking`.
 
 pub mod bottle;
+pub mod components;
 pub mod config;
 pub mod doctor;
+pub mod gfxtest;
+pub mod graphics;
 pub mod launch;
 pub mod paths;
 pub mod runtime;

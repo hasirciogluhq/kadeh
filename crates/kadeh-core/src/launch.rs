@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use kadeh_proto::{DebugOptions, DebugPreset, Graphics, LaunchPlanView};
+use kadeh_proto::{BottleConfig, DebugOptions, DebugPreset, Dx12, Graphics, LaunchPlanView};
 
 use crate::bottle;
 use crate::config::Config;
+use crate::graphics;
 use crate::runtime::{self, Runtime};
 use crate::sandbox;
 use crate::util;
@@ -107,6 +108,20 @@ pub fn plan(
     session_dir: &Path,
 ) -> Result<LaunchPlan> {
     let cfg = bottle::load_config(paths, bottle_name)?;
+    plan_with_config(paths, bottle_name, &cfg, program, args, debug, session_dir)
+}
+
+/// [`plan`] with the bottle settings given by the caller (`kadeh graphics test` varies them
+/// per run without saving them). Applies the graphics backends of `cfg` to the prefix.
+pub fn plan_with_config(
+    paths: &Paths,
+    bottle_name: &str,
+    cfg: &BottleConfig,
+    program: &str,
+    args: &[String],
+    debug: &DebugOptions,
+    session_dir: &Path,
+) -> Result<LaunchPlan> {
     let global = Config::load(paths)?;
     let rt_name = if cfg.runtime.is_empty() {
         runtime::default_name(paths)?.ok_or_else(|| Error::NotFound("runtime: none installed".into()))?
@@ -114,27 +129,25 @@ pub fn plan(
         cfg.runtime.clone()
     };
     let rt = runtime::resolve(paths, &rt_name)?;
-    match cfg.graphics {
-        Graphics::Wined3d => {}
-        Graphics::D3dmetal => {
-            if !rt.d3dmetal {
-                return Err(Error::InvalidArgument(format!(
-                    "bottle {bottle_name} uses graphics=d3dmetal but runtime {rt_name} has no D3DMetal \
-                     (hint: run `kadeh gptk import {rt_name}`, or `kadeh bottle set {bottle_name} graphics=wined3d`)"
-                )));
-            }
-        }
-        Graphics::Dxvk => {
-            return Err(Error::InvalidArgument(format!(
-                "bottle {bottle_name} uses graphics=dxvk, which kadeh does not support yet (use wined3d or d3dmetal)"
-            )));
-        }
+    if cfg.graphics == Graphics::D3dmetal && !rt.d3dmetal {
+        return Err(Error::InvalidArgument(format!(
+            "bottle {bottle_name} uses graphics=d3dmetal but runtime {rt_name} has no D3DMetal \
+             (hint: run `kadeh gptk import {rt_name}`, or `kadeh bottle set {bottle_name} graphics=wined3d`)"
+        )));
+    }
+    if cfg.dx12 == Dx12::D3dmetal && !rt.d3dmetal {
+        return Err(Error::InvalidArgument(format!(
+            "bottle {bottle_name} uses dx12=d3dmetal but runtime {rt_name} has no D3DMetal \
+             (hint: run `kadeh gptk import {rt_name}`, or `kadeh bottle set {bottle_name} dx12=runtime`)"
+        )));
     }
 
     let prefix = paths.bottle_prefix(bottle_name);
     if !prefix.join("drive_c").is_dir() {
         return Err(Error::NotFound(format!("prefix of bottle {bottle_name} (run `kadeh bottle reset`)")));
     }
+    let setup = graphics::prepare(paths, cfg, &rt, &prefix)?;
+    let rt = setup.runtime.clone().unwrap_or(rt);
     let home = paths.bottle(bottle_name).join("home");
     let tmp = util::wine_tmp_dir(&prefix);
 
@@ -144,7 +157,12 @@ pub fn plan(
         (None, None) => winedebug_for(cfg.debug).to_string(),
     };
 
-    let mut env = wine_env(&rt, &prefix, &home, &tmp, &winedebug, &dll_overrides_string(&cfg.dll_overrides));
+    // Backend overrides first, then the bottle's own: the bottle wins on the same DLL.
+    let mut overrides = setup.overrides.clone();
+    overrides.push(dll_overrides_string(&cfg.dll_overrides));
+    overrides.retain(|s| !s.is_empty());
+    let mut env = wine_env(&rt, &prefix, &home, &tmp, &winedebug, &overrides.join(";"));
+    env.extend(setup.env.clone());
     if cfg.avx {
         env.insert("ROSETTA_ADVERTISE_AVX".into(), "1".into());
     }
@@ -160,7 +178,7 @@ pub fn plan(
     wine_args.extend(args.iter().cloned());
 
     let (program_path, argv, sandbox_profile) = if cfg.sandbox && !debug.no_sandbox {
-        let text = sandbox::profile(paths, bottle_name, &cfg, &rt, session_dir, &global.sandbox);
+        let text = sandbox::profile(paths, bottle_name, cfg, &rt, session_dir, &global.sandbox);
         let sb = session_dir.join("sandbox.sb");
         fs::write(&sb, &text)?;
         let mut argv = vec!["-f".to_string(), sb.display().to_string(), rt.wine.display().to_string()];

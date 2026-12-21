@@ -290,6 +290,8 @@ fn apply_key(paths: &Paths, c: &mut BottleConfig, key: &str, value: &str) -> Res
     }
     match key {
         "graphics" => c.graphics = parse_enum(key, value)?,
+        "dx12" => c.dx12 = parse_enum(key, value)?,
+        "vulkan" => c.vulkan = parse_enum(key, value)?,
         "network" => c.network = parse_bool(key, value)?,
         "sandbox" => c.sandbox = parse_bool(key, value)?,
         "avx" => c.avx = parse_bool(key, value)?,
@@ -317,7 +319,7 @@ fn apply_key(paths: &Paths, c: &mut BottleConfig, key: &str, value: &str) -> Res
         }
         _ => {
             return Err(Error::InvalidArgument(format!(
-                "unknown key {key:?}; keys: graphics network sandbox avx retina debug runtime profile \
+                "unknown key {key:?}; keys: graphics dx12 vulkan network sandbox avx retina debug runtime profile \
                  memory_limit_mb memory_policy kill_first restart keep_alive env.<NAME> dll.<name>"
             )))
         }

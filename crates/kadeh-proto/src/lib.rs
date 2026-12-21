@@ -428,6 +428,10 @@ pub struct BottleConfig {
     pub runtime: String,
     pub profile: Option<Profile>,
     pub graphics: Graphics,
+    /// D3D12 implementation (`dx12=runtime|d3dmetal|vkd3d-proton`).
+    pub dx12: Dx12,
+    /// Vulkan ICD for Vulkan-based backends and native Vulkan games (`vulkan=...`).
+    pub vulkan: VulkanDriver,
     /// Allow TCP/UDP to the internet.
     pub network: bool,
     /// Run inside the Seatbelt sandbox.
@@ -458,6 +462,8 @@ impl Default for BottleConfig {
             runtime: String::new(),
             profile: None,
             graphics: Graphics::Wined3d,
+            dx12: Dx12::Runtime,
+            vulkan: VulkanDriver::MoltenvkBundled,
             network: true,
             sandbox: true,
             avx: false,
@@ -496,6 +502,40 @@ pub enum Graphics {
     D3dmetal,
     /// DXVK → MoltenVK (Vulkan → Metal).
     Dxvk,
+    /// DXMT (D3D10/11 → Metal, unix side in the runtime overlay).
+    Dxmt,
+    /// Gcenx DXVK-macOS 1.10.3 (D3D9-11 → MoltenVK).
+    #[serde(rename = "dxvk-macos")]
+    DxvkMacos,
+}
+
+/// D3D12 implementation of a bottle. Applies to `d3d12.dll` and `d3d12core.dll`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Dx12 {
+    /// The d3d12.dll that ships with the bottle's runtime (D3DMetal in a `-d3dmetal`
+    /// runtime, Wine's own otherwise).
+    #[default]
+    Runtime,
+    /// Requires a `-d3dmetal` runtime.
+    D3dmetal,
+    /// vkd3d-proton 3.2 over the bottle's Vulkan ICD.
+    #[serde(rename = "vkd3d-proton")]
+    VkD3dProton,
+}
+
+/// Vulkan ICD used by winevulkan and by the Vulkan-based backends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VulkanDriver {
+    /// MoltenVK that ships with the runtime (`share/vulkan/icd.d/MoltenVK_icd.json`).
+    #[default]
+    #[serde(rename = "moltenvk-bundled")]
+    MoltenvkBundled,
+    /// MoltenVK 1.4.2 installed with `kadeh graphics install moltenvk`.
+    Moltenvk,
+    /// KosmicKrisp (Mesa Vulkan on Metal), installed from a local build.
+    Kosmickrisp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

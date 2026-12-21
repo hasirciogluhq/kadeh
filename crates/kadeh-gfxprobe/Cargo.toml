@@ -1,0 +1,26 @@
+[package]
+name = "kadeh-gfxprobe"
+description = "Windows graphics probe for kadeh: renders an animated scene with D3D11, D3D12 or Vulkan and prints JSON"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[target.'cfg(windows)'.dependencies]
+ash = "0.38"
+naga = { version = "31", default-features = false, features = ["wgsl-in", "spv-out"] }
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

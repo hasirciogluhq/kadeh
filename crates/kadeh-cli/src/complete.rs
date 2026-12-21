@@ -40,6 +40,29 @@ pub fn runtime_names() -> Vec<CompletionCandidate> {
     dir_names(&Paths::discover().runtimes(), |_| None)
 }
 
+/// Graphics component names from the catalog, with what they are.
+pub fn component_names() -> Vec<CompletionCandidate> {
+    kadeh_core::components::CATALOG
+        .iter()
+        .map(|s| CompletionCandidate::new(s.name).help(Some(s.description.into())))
+        .collect()
+}
+
+/// Backend labels for `kadeh graphics test --backend`.
+#[derive(Debug, Clone, Copy)]
+pub struct GraphicsCase;
+
+impl ValueCompleter for GraphicsCase {
+    fn complete(&self, current: &OsStr) -> Vec<CompletionCandidate> {
+        let cur = current.to_string_lossy().into_owned();
+        kadeh_core::gfxtest::CASES
+            .iter()
+            .filter(|c| c.label.starts_with(cur.as_str()))
+            .map(|c| CompletionCandidate::new(c.label).help(Some(format!("probe API {}", c.api.arg()).into())))
+            .collect()
+    }
+}
+
 /// Process ids from `<root>/sessions/<id>`. The help text is the program name from `meta.json`.
 pub fn process_ids() -> Vec<CompletionCandidate> {
     let sessions = Paths::discover().sessions();
@@ -70,7 +93,9 @@ pub fn process_ids() -> Vec<CompletionCandidate> {
 pub struct BottleSetKey;
 
 const KEYS: &[(&str, &str)] = &[
-    ("graphics=", "graphics backend: wined3d, d3dmetal or dxvk"),
+    ("graphics=", "graphics backend: wined3d, d3dmetal, dxmt, dxvk or dxvk-macos"),
+    ("dx12=", "D3D12 implementation: runtime, d3dmetal or vkd3d-proton"),
+    ("vulkan=", "Vulkan driver: moltenvk-bundled, moltenvk or kosmickrisp"),
     ("network=", "allow internet access: true or false"),
     ("sandbox=", "run inside the Seatbelt sandbox: true or false"),
     ("avx=", "expose AVX to x86 code: true or false"),
@@ -92,7 +117,23 @@ fn values_for(key: &str) -> Vec<(String, String)> {
         items.iter().map(|(v, h)| (v.to_string(), h.to_string())).collect()
     };
     match key {
-        "graphics" => fixed(&[("wined3d", "Wine's D3D to OpenGL"), ("d3dmetal", "Apple D3DMetal"), ("dxvk", "DXVK to MoltenVK")]),
+        "graphics" => fixed(&[
+            ("wined3d", "Wine's D3D to OpenGL"),
+            ("d3dmetal", "Apple D3DMetal"),
+            ("dxmt", "DXMT, D3D10/11 to Metal"),
+            ("dxvk", "DXVK 3.x to MoltenVK"),
+            ("dxvk-macos", "Gcenx DXVK-macOS 1.10.3"),
+        ]),
+        "dx12" => fixed(&[
+            ("runtime", "the runtime's d3d12.dll"),
+            ("d3dmetal", "Apple D3DMetal (needs a -d3dmetal runtime)"),
+            ("vkd3d-proton", "vkd3d-proton 3.2 over Vulkan"),
+        ]),
+        "vulkan" => fixed(&[
+            ("moltenvk-bundled", "MoltenVK shipped with the runtime"),
+            ("moltenvk", "MoltenVK 1.4.2 component"),
+            ("kosmickrisp", "KosmicKrisp component (local build)"),
+        ]),
         "network" | "sandbox" | "avx" | "retina" | "keep_alive" => fixed(&[("true", ""), ("false", "")]),
         "debug" => fixed(&[
             ("off", "-all"),
@@ -197,6 +238,13 @@ mod tests {
 
         let values = BottleSetKey.complete(OsStr::new("graphics=d"));
         let names: Vec<String> = values.iter().map(|c| c.get_value().to_string_lossy().into_owned()).collect();
-        assert_eq!(names, vec!["graphics=d3dmetal", "graphics=dxvk"]);
+        assert_eq!(names, vec!["graphics=d3dmetal", "graphics=dxmt", "graphics=dxvk", "graphics=dxvk-macos"]);
+
+        let names: Vec<String> = BottleSetKey
+            .complete(OsStr::new("vulkan=k"))
+            .iter()
+            .map(|c| c.get_value().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["vulkan=kosmickrisp"]);
     }
 }

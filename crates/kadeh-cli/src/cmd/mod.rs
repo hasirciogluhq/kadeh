@@ -3,6 +3,8 @@
 pub mod bottle;
 pub mod config;
 pub mod debug;
+pub mod graphics;
+pub mod input;
 pub mod misc;
 pub mod runs;
 pub mod runtime;

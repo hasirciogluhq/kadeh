@@ -54,6 +54,10 @@ pub enum Command {
     #[command(subcommand)]
     Gptk(GptkCmd),
 
+    /// Graphics backends: components (DXMT, DXVK, vkd3d-proton, MoltenVK, KosmicKrisp) and tests.
+    #[command(subcommand)]
+    Graphics(GraphicsCmd),
+
     /// Bottles: sandboxed Wine prefixes.
     #[command(subcommand)]
     Bottle(BottleCmd),
@@ -172,6 +176,58 @@ pub struct GptkImportArgs {
     /// Path to the Game Porting Toolkit app. Default: [runtime] gptk_app in config.toml.
     #[arg(long, value_name = "PATH")]
     pub app: Option<PathBuf>,
+}
+
+// ---------------------------------------------------------------------------
+// Graphics
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Subcommand)]
+pub enum GraphicsCmd {
+    /// List the components kadeh knows, and the installed versions.
+    List,
+    /// Download and install a component, e.g. `dxvk@3.2.1`. Use --from for a local build.
+    Install(GraphicsInstallArgs),
+    /// Remove an installed version (all versions without @VERSION). Refused while a bottle uses it.
+    Remove {
+        /// Component, e.g. `dxvk` or `dxvk@3.2.1`.
+        #[arg(value_name = "COMPONENT", add = ArgValueCandidates::new(complete::component_names))]
+        component: String,
+    },
+    /// Run the graphics probe in a bottle once per backend and print the results.
+    Test(GraphicsTestArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct GraphicsInstallArgs {
+    /// Component, optionally with a version: `dxmt`, `dxvk@3.2.1`, `kosmickrisp@local`.
+    #[arg(value_name = "COMPONENT", add = ArgValueCandidates::new(complete::component_names))]
+    pub component: String,
+    /// Install from this directory (a local build or an extracted artifact) instead of downloading.
+    #[arg(long, value_name = "DIR")]
+    pub from: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct GraphicsTestArgs {
+    /// Bottle to test in. Stop its running programs first: the test uses its prefix.
+    #[arg(add = ArgValueCandidates::new(complete::bottle_names))]
+    pub bottle: String,
+    /// Backend to test, repeatable. Names: see `kadeh graphics test --help`.
+    #[arg(long = "backend", value_name = "NAME", add = ArgValueCompleter::new(complete::GraphicsCase))]
+    pub backend: Vec<String>,
+    /// Test every backend combination (the default when no --backend is given).
+    #[arg(long, conflicts_with = "backend")]
+    pub all: bool,
+    /// Seconds of rendering per run.
+    #[arg(long, value_name = "S", default_value_t = 8)]
+    pub seconds: u64,
+    /// kadeh-gfxprobe.exe. Default: $KADEH_GFXPROBE, else next to kadeh.
+    #[arg(long, value_name = "PATH")]
+    pub probe: Option<PathBuf>,
+    /// Show the Metal performance HUD in every run.
+    #[arg(long)]
+    pub hud: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -373,6 +429,42 @@ pub enum DebugCmd {
     Plan(RunArgs),
     /// List the WINEDEBUG presets and their strings.
     Presets,
+    /// Mouse path test: lost and delayed motion, zero-motion ratio, latency, quantization.
+    Input(InputArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct InputArgs {
+    /// Bottle to run kadeh-probe in. Not with --external.
+    #[arg(value_name = "BOTTLE", add = ArgValueCandidates::new(complete::bottle_names))]
+    pub bottle: Option<String>,
+    /// Run the probe through this command instead of a bottle, e.g. "<launcher> --bottle cs2".
+    /// The probe's Z: path is appended.
+    #[arg(long, value_name = "CMD")]
+    pub external: Option<String>,
+    /// synthetic: post known mouse moves. physical: read the real mouse for the run.
+    #[arg(long, value_enum, default_value_t = InputModeArg::Synthetic)]
+    pub mode: InputModeArg,
+    /// Move the cursor back to the window centre every loop turn, as FPS games do (SetCursorPos).
+    #[arg(long)]
+    pub recenter: bool,
+    /// Probe duration in seconds. Default: the synthetic suite plus 3 s, or 20 s for physical.
+    #[arg(long, value_name = "S")]
+    pub seconds: Option<f64>,
+    /// kadeh-probe.exe. Default: $KADEH_PROBE, next to kadeh, or target/x86_64-pc-windows-gnu.
+    #[arg(long, value_name = "PATH")]
+    pub probe: Option<PathBuf>,
+    /// Clock offset in ms, probe minus sender. Default: estimated from the probe's ready file (about 1 ms).
+    #[arg(long, value_name = "MS", allow_hyphen_values = true)]
+    pub offset_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum InputModeArg {
+    /// Post known mouse moves with CGEvent. Needs Accessibility.
+    Synthetic,
+    /// Read the real mouse with IOHIDManager. Needs Input Monitoring.
+    Physical,
 }
 
 // ---------------------------------------------------------------------------

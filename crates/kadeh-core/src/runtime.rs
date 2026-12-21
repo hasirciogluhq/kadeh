@@ -126,10 +126,10 @@ pub fn resolve(paths: &Paths, name: &str) -> Result<Runtime> {
 /// The default runtime from `config.toml` (if still installed), else the most recently
 /// installed one.
 pub fn default_name(paths: &Paths) -> Result<Option<String>> {
-    if let Some(name) = Config::load(paths)?.default_runtime {
-        if load(paths, &name).is_some() {
-            return Ok(Some(name));
-        }
+    if let Some(name) = Config::load(paths)?.default_runtime
+        && load(paths, &name).is_some()
+    {
+        return Ok(Some(name));
     }
     let mut newest: Option<(u64, String)> = None;
     for name in names(paths)? {
@@ -413,16 +413,15 @@ pub fn remove(paths: &Paths, name: &str) -> Result<()> {
         return Err(Error::NotFound(format!("runtime {name}")));
     }
     for b in bottle::names(paths)? {
-        if let Ok(cfg) = bottle::load_config(paths, &b) {
-            if cfg.runtime == name {
-                return Err(Error::InvalidArgument(format!(
-                    "runtime {name} is used by bottle {b}; remove that bottle first"
-                )));
-            }
+        if let Ok(cfg) = bottle::load_config(paths, &b)
+            && cfg.runtime == name
+        {
+            return Err(Error::InvalidArgument(format!("runtime {name} is used by bottle {b}; remove that bottle first")));
         }
     }
     util::remove_any(&paths.runtime(name))?;
     util::remove_any(&paths.templates().join(name))?;
+    util::remove_any(&paths.overlays().join(name))?;
     if Config::read_file(paths)?.default_runtime.as_deref() == Some(name) {
         config::unset_in_file(paths, "default_runtime")?;
     }

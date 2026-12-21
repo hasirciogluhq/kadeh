@@ -3,7 +3,7 @@
 use std::io::{BufRead, IsTerminal, Write};
 
 use anyhow::{Result, bail};
-use kadeh_proto::{ApiError, BottleConfig, BottleInfo, DebugPreset, ErrorCode, Graphics, Profile, Reply, Request};
+use kadeh_proto::{ApiError, BottleConfig, BottleInfo, Dx12, DebugPreset, ErrorCode, Graphics, Profile, Reply, Request, VulkanDriver};
 
 use super::{print_json, unexpected};
 use crate::app::App;
@@ -116,6 +116,8 @@ fn config_pairs(c: &BottleConfig) -> Vec<(String, String)> {
         ("runtime".to_owned(), c.runtime.clone()),
         ("profile".to_owned(), profile_name(c.profile).to_owned()),
         ("graphics".to_owned(), graphics_name(c.graphics).to_owned()),
+        ("dx12".to_owned(), dx12_name(c.dx12).to_owned()),
+        ("vulkan".to_owned(), vulkan_name(c.vulkan).to_owned()),
         ("network".to_owned(), c.network.to_string()),
         ("sandbox".to_owned(), c.sandbox.to_string()),
         ("avx".to_owned(), c.avx.to_string()),
@@ -198,6 +200,24 @@ pub fn graphics_name(g: Graphics) -> &'static str {
         Graphics::Wined3d => "wined3d",
         Graphics::D3dmetal => "d3dmetal",
         Graphics::Dxvk => "dxvk",
+        Graphics::Dxmt => "dxmt",
+        Graphics::DxvkMacos => "dxvk-macos",
+    }
+}
+
+pub fn dx12_name(d: Dx12) -> &'static str {
+    match d {
+        Dx12::Runtime => "runtime",
+        Dx12::D3dmetal => "d3dmetal",
+        Dx12::VkD3dProton => "vkd3d-proton",
+    }
+}
+
+pub fn vulkan_name(v: VulkanDriver) -> &'static str {
+    match v {
+        VulkanDriver::MoltenvkBundled => "moltenvk-bundled",
+        VulkanDriver::Moltenvk => "moltenvk",
+        VulkanDriver::Kosmickrisp => "kosmickrisp",
     }
 }
 

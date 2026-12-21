@@ -49,6 +49,7 @@ async fn dispatch(app: &App, command: Command) -> Result<i32> {
         Command::Doctor => cmd::misc::doctor(app).await,
         Command::Runtime(c) => cmd::runtime::runtime(app, c).await,
         Command::Gptk(c) => cmd::runtime::gptk(app, c).await,
+        Command::Graphics(c) => cmd::graphics::run(app, c),
         Command::Bottle(c) => cmd::bottle::bottle(app, c).await,
         Command::Run(a) => cmd::runs::run(app, a).await,
         Command::Ps(a) => cmd::runs::ps(app, a).await,

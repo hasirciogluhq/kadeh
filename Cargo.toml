@@ -6,6 +6,9 @@ members = [
     "crates/kadeh-service",
     "crates/kadeh-mcp",
     "crates/kadeh-cli",
+    "crates/kadeh-probe",
+    "crates/kadeh-input",
+    "crates/kadeh-gfxprobe",
 ]
 
 [workspace.package]
@@ -19,6 +22,8 @@ kadeh-proto = { path = "crates/kadeh-proto" }
 kadeh-core = { path = "crates/kadeh-core" }
 kadeh-service = { path = "crates/kadeh-service" }
 kadeh-mcp = { path = "crates/kadeh-mcp" }
+kadeh-probe = { path = "crates/kadeh-probe" }
+kadeh-input = { path = "crates/kadeh-input" }
 
 anyhow = "1"
 thiserror = "2"

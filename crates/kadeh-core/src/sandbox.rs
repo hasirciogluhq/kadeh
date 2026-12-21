@@ -38,11 +38,13 @@ pub fn profile(
     let bottle_dir = canon(&paths.bottle(bottle));
     let session = canon(session_dir);
     let runtime_root = canon(&runtime.root);
+    // Graphics components (ICD manifests, MoltenVK, KosmicKrisp) are read-only inputs.
+    let components = canon(&paths.components());
 
     // Parents of every allowed dir, so Wine can stat its way down. Literal rules only:
     // the directory's own entries stay hidden.
     let mut ancestors = BTreeSet::new();
-    for dir in [&bottle_dir, &session, &runtime_root] {
+    for dir in [&bottle_dir, &session, &runtime_root, &components] {
         for a in dir.ancestors() {
             if a != Path::new("/") && !a.as_os_str().is_empty() {
                 ancestors.insert(a.to_path_buf());
@@ -64,7 +66,8 @@ pub fn profile(
     s.push_str(";; The bottle and the session dir are read/write; the runtime is read-only.\n");
     s.push_str(&format!("(allow file-read* file-write* (subpath {}))\n", sbpl(&bottle_dir)));
     s.push_str(&format!("(allow file-read* file-write* (subpath {}))\n", sbpl(&session)));
-    s.push_str(&format!("(allow file-read* (subpath {}))\n\n", sbpl(&runtime_root)));
+    s.push_str(&format!("(allow file-read* (subpath {}))\n", sbpl(&runtime_root)));
+    s.push_str(&format!("(allow file-read* (subpath {}))\n\n", sbpl(&components)));
     s.push_str(";; Temp dirs (wineserver socket, shader caches) and device nodes.\n");
     s.push_str("(allow file-write* (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/dev\"))\n\n");
     if !extra.extra_read.is_empty() || !extra.extra_write.is_empty() {

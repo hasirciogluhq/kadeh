@@ -101,6 +101,14 @@ impl Paths {
     pub fn cache(&self) -> PathBuf {
         self.root.join("cache")
     }
+    /// Graphics components (DXMT, DXVK, ...): `components/<name>/<version>/`.
+    pub fn components(&self) -> PathBuf {
+        self.root.join("components")
+    }
+    /// Runtime overlays with extra unix libraries: `overlays/<runtime>/<key>/`.
+    pub fn overlays(&self) -> PathBuf {
+        self.root.join("overlays")
+    }
 
     pub fn root(&self) -> &Path {
         &self.root
