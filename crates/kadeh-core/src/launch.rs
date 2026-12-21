@@ -14,9 +14,12 @@ use crate::sandbox;
 use crate::util;
 use crate::{Error, Paths, Result};
 
+const ENV_BIN: &str = "/usr/bin/env";
+
 #[derive(Debug, Clone)]
 pub struct LaunchPlan {
-    /// `/usr/bin/sandbox-exec` (args start with `-f <profile> <wine> ...`) or the wine binary.
+    /// `/usr/bin/sandbox-exec` (args start with `-f <profile> /usr/bin/env DYLD_...=... <wine> ...`)
+    /// or the wine binary.
     pub program: PathBuf,
     pub args: Vec<String>,
     /// The complete environment; the service clears the inherited one and sets only this.
@@ -191,7 +194,13 @@ pub fn plan_with_config(
         let text = sandbox::profile(paths, bottle_name, cfg, &rt, session_dir, &global.sandbox);
         let sb = session_dir.join("sandbox.sb");
         fs::write(&sb, &text)?;
-        let mut argv = vec!["-f".to_string(), sb.display().to_string(), rt.wine.display().to_string()];
+        let mut argv = vec!["-f".to_string(), sb.display().to_string()];
+        // sandbox-exec is SIP-protected, so dyld strips DYLD_* from its environment and Wine
+        // could not dlopen the runtime's gnutls, freetype or MoltenVK. /usr/bin/env sets them
+        // again from argv, which dyld does not touch, just before exec'ing Wine.
+        argv.push(ENV_BIN.to_string());
+        argv.extend(env.iter().filter(|(k, _)| k.starts_with("DYLD_")).map(|(k, v)| format!("{k}={v}")));
+        argv.push(rt.wine.display().to_string());
         argv.extend(wine_args);
         (PathBuf::from(sandbox::SANDBOX_EXEC), argv, Some(text))
     } else {
