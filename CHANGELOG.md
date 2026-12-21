@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.3.0](https://github.com/hasirciogluhq/kadeh/compare/v0.2.0...v0.3.0) (2026-12-21)
+
+
+### Features
+
+* **graphics:** keep steamwebhelper.exe off D3DMetal ([f0c5068](https://github.com/hasirciogluhq/kadeh/commit/f0c5068cc38b10aa3759078c07c8ed4bfd25432c))
+* **graphics:** turn on D3DMetal from a runtime's lib64/apple_gptk ([2144350](https://github.com/hasirciogluhq/kadeh/commit/2144350e9877c4dff4be27066bcbfb93ae316524))
+* **launch:** pass Steam web view flags through WINE_APPEND_CMDLINE ([d0071bc](https://github.com/hasirciogluhq/kadeh/commit/d0071bc902e2bcfe6284d01f2d3a034a78042b98))
+
+
+### Bug Fixes
+
+* **launch:** pass DYLD_* to Wine through /usr/bin/env under sandbox-exec ([caabe1c](https://github.com/hasirciogluhq/kadeh/commit/caabe1c1fc876ca34da82177cdada7d919a349f9))
+
+
+### Documentation
+
+* commands, bottle settings, env vars, config, graphics, troubleshooting ([10667b9](https://github.com/hasirciogluhq/kadeh/commit/10667b92e41b220e977565179d31b75337f5d8be))
+* Steam loading user data fixed by GCC-built kadeh-wine ([3794297](https://github.com/hasirciogluhq/kadeh/commit/379429762002f5659980dfef2daae6f195eb1e0a))
+
 ## [0.2.0](https://github.com/hasirciogluhq/kadeh/compare/v0.1.0...v0.2.0) (2026-12-21)
 
 
