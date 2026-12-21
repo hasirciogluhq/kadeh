@@ -16,6 +16,9 @@ use crate::{Error, Paths, Result};
 
 const ENV_BIN: &str = "/usr/bin/env";
 
+/// Programs that keep Wine's own d3d DLLs when D3DMetal is on (colon-separated file names).
+const D3DMETAL_EXCLUDE: &str = "steamwebhelper.exe";
+
 #[derive(Debug, Clone)]
 pub struct LaunchPlan {
     /// `/usr/bin/sandbox-exec` (args start with `-f <profile> /usr/bin/env DYLD_...=... <wine> ...`)
@@ -116,6 +119,9 @@ pub(crate) fn d3dmetal_env(cfg: &BottleConfig, rt: &Runtime) -> BTreeMap<String,
     );
     if wanted {
         env.insert("WINEDLLPATH_PREPEND".into(), gptk.join("wine").display().to_string());
+        // Steam's web view (CEF) crashes its GPU process on D3DMetal; it keeps wined3d.
+        // A bottle can override this with env.WINEDLLPATH_PREPEND_EXCLUDE.
+        env.insert("WINEDLLPATH_PREPEND_EXCLUDE".into(), D3DMETAL_EXCLUDE.into());
         env.insert("CX_GRAPHICS_BACKEND".into(), "d3dmetal".into());
     }
     env
@@ -321,6 +327,7 @@ mod tests {
         let env = d3dmetal_env(&cfg, &rt);
         assert_eq!(env["WINEDLLPATH_PREPEND"], root.join("lib64/apple_gptk/wine").display().to_string());
         assert_eq!(env["CX_GRAPHICS_BACKEND"], "d3dmetal");
+        assert_eq!(env["WINEDLLPATH_PREPEND_EXCLUDE"], "steamwebhelper.exe");
 
         fs::remove_dir_all(&root).unwrap();
         assert!(d3dmetal_env(&cfg, &rt).is_empty());

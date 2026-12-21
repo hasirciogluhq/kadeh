@@ -807,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "kadeh-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "kadeh-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "kadeh-proto",
@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "kadeh-gfxprobe"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ash",
  "naga",
@@ -852,7 +852,7 @@ dependencies = [
 
 [[package]]
 name = "kadeh-input"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kadeh-probe",
  "serde",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "kadeh-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -881,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "kadeh-probe"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -890,7 +890,7 @@ dependencies = [
 
 [[package]]
 name = "kadeh-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "kadeh-service"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
