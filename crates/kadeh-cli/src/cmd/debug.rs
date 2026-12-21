@@ -7,8 +7,9 @@ use kadeh_proto::{CheckStatus, DebugPreset, Reply, Request};
 use super::{print_json, unexpected};
 use crate::app::App;
 use crate::cli::{DebugCmd, PresetArg, RunArgs};
-use crate::cmd::runs;
 use crate::cmd::bottle::preset_name;
+use crate::cmd::input;
+use crate::cmd::runs;
 use crate::out;
 
 pub async fn debug(app: &App, cmd: DebugCmd) -> Result<i32> {
@@ -18,6 +19,7 @@ pub async fn debug(app: &App, cmd: DebugCmd) -> Result<i32> {
         DebugCmd::Sandbox { id, bottle } => sandbox(app, id, bottle).await,
         DebugCmd::Plan(args) => plan(app, args).await,
         DebugCmd::Presets => presets(app),
+        DebugCmd::Input(args) => input::run(app, args).await,
     }
 }
 

@@ -1,0 +1,19 @@
+[package]
+name = "kadeh-probe"
+description = "Windows mouse probe for kadeh: logs raw input and cursor moves with QPC timestamps"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "kadeh-probe"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
