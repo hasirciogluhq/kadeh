@@ -63,9 +63,17 @@ fn load(paths: &Paths, name: &str) -> Option<Runtime> {
         name: name.to_string(),
         wineserver: root.join("bin/wineserver"),
         wine,
-        d3dmetal: marker.d3dmetal,
+        d3dmetal: marker.d3dmetal || gptk_dir(&root).is_some(),
         root,
     })
+}
+
+/// `lib64/apple_gptk` of a runtime that ships D3DMetal there (a vendor Wine tree, or our
+/// own build with a local D3DMetal copy). Its `wine/` holds the PE and unix d3d DLLs, which
+/// are loaded through the DLL search path rather than copied into the prefix.
+pub fn gptk_dir(root: &Path) -> Option<PathBuf> {
+    let dir = root.join("lib64/apple_gptk");
+    (dir.join("external/libd3dshared.dylib").is_file() && dir.join("wine").is_dir()).then_some(dir)
 }
 
 fn read_marker(root: &Path) -> Marker {

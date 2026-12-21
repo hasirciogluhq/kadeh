@@ -102,6 +102,25 @@ pub(crate) fn wine_env(
     env
 }
 
+/// Environment that turns on D3DMetal from a runtime's `lib64/apple_gptk` when the bottle
+/// asks for it (graphics or dx12 = d3dmetal). Our Wine searches WINEDLLPATH_PREPEND before
+/// its own DLLs; a vendor Wine picks the backend from CX_GRAPHICS_BACKEND. Both read
+/// libd3dshared from CX_APPLEGPTK_LIBD3DSHARED_PATH.
+pub(crate) fn d3dmetal_env(cfg: &BottleConfig, rt: &Runtime) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    let wanted = cfg.graphics == Graphics::D3dmetal || cfg.dx12 == Dx12::D3dmetal;
+    let Some(gptk) = runtime::gptk_dir(&rt.root) else { return env };
+    env.insert(
+        "CX_APPLEGPTK_LIBD3DSHARED_PATH".into(),
+        gptk.join("external/libd3dshared.dylib").display().to_string(),
+    );
+    if wanted {
+        env.insert("WINEDLLPATH_PREPEND".into(), gptk.join("wine").display().to_string());
+        env.insert("CX_GRAPHICS_BACKEND".into(), "d3dmetal".into());
+    }
+    env
+}
+
 fn dll_overrides_string(map: &BTreeMap<String, String>) -> String {
     map.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(";")
 }
@@ -176,6 +195,7 @@ pub fn plan_with_config(
     overrides.retain(|s| !s.is_empty());
     let mut env = wine_env(&rt, &prefix, &home, &tmp, &winedebug, &overrides.join(";"));
     env.extend(setup.env.clone());
+    env.extend(d3dmetal_env(cfg, &rt));
     if cfg.avx {
         env.insert("ROSETTA_ADVERTISE_AVX".into(), "1".into());
     }
@@ -267,4 +287,42 @@ pub fn apply_imports(plan: &LaunchPlan) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runtime_at(root: &Path) -> Runtime {
+        Runtime {
+            name: "t".into(),
+            root: root.to_path_buf(),
+            wine: root.join("bin/wine"),
+            wineserver: root.join("bin/wineserver"),
+            d3dmetal: true,
+        }
+    }
+
+    #[test]
+    fn d3dmetal_env_from_gptk_dir() {
+        let root = std::env::temp_dir().join(format!("kadeh-launch-gptk-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("lib64/apple_gptk/wine")).unwrap();
+        fs::create_dir_all(root.join("lib64/apple_gptk/external")).unwrap();
+        fs::write(root.join("lib64/apple_gptk/external/libd3dshared.dylib"), b"").unwrap();
+        let rt = runtime_at(&root);
+
+        let mut cfg = BottleConfig { graphics: Graphics::Wined3d, dx12: Dx12::Runtime, ..Default::default() };
+        let env = d3dmetal_env(&cfg, &rt);
+        assert!(env.contains_key("CX_APPLEGPTK_LIBD3DSHARED_PATH"));
+        assert!(!env.contains_key("WINEDLLPATH_PREPEND"));
+
+        cfg.graphics = Graphics::D3dmetal;
+        let env = d3dmetal_env(&cfg, &rt);
+        assert_eq!(env["WINEDLLPATH_PREPEND"], root.join("lib64/apple_gptk/wine").display().to_string());
+        assert_eq!(env["CX_GRAPHICS_BACKEND"], "d3dmetal");
+
+        fs::remove_dir_all(&root).unwrap();
+        assert!(d3dmetal_env(&cfg, &rt).is_empty());
+    }
 }
