@@ -9,6 +9,7 @@ pub mod doctor;
 pub mod gfxtest;
 pub mod graphics;
 pub mod launch;
+pub mod mounts;
 pub mod paths;
 pub mod runtime;
 pub mod sandbox;

@@ -454,6 +454,9 @@ pub struct BottleConfig {
     pub restart: RestartPolicy,
     /// Keep wineserver and auto-start Windows services running between runs.
     pub keep_alive: bool,
+    /// Host folders shown as Wine drives: drive letter (`d`, `e`, ...) to canonical host
+    /// path. Each one is read/write in the sandbox; the rest of the host stays hidden.
+    pub mounts: BTreeMap<String, PathBuf>,
 }
 
 impl Default for BottleConfig {
@@ -476,6 +479,7 @@ impl Default for BottleConfig {
             kill_first: Vec::new(),
             restart: RestartPolicy::Never,
             keep_alive: false,
+            mounts: BTreeMap::new(),
         }
     }
 }

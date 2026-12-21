@@ -16,6 +16,37 @@ pub async fn bottle(app: &App, cmd: BottleCmd) -> Result<i32> {
         BottleCmd::List => list(app).await,
         BottleCmd::Info { name } => info(app, &name).await,
         BottleCmd::Set { name, pairs } => set(app, &name, &pairs).await,
+        BottleCmd::Mount { name, drive, path } => {
+            // The service may run with another cwd: send an absolute path.
+            let abs = std::path::absolute(&path)?;
+            let letter = drive.trim_end_matches(':').to_ascii_lowercase();
+            let key = format!("mount.{letter}");
+            let reply = app
+                .call(Request::BottleSet { name: name.clone(), key, value: abs.display().to_string() })
+                .await?;
+            if app.json {
+                return print_json(&reply).map(|_| 0);
+            }
+            let Reply::Bottle(info) = reply else { return Err(unexpected(&reply)) };
+            let shown = info.config.mounts.get(&letter).cloned().unwrap_or(abs);
+            println!(
+                "mounted {} as {}: in {} (read/write in the sandbox)",
+                shown.display(),
+                letter.to_ascii_uppercase(),
+                out::bold(&name)
+            );
+            Ok(0)
+        }
+        BottleCmd::Unmount { name, drive } => {
+            let letter = drive.trim_end_matches(':').to_ascii_lowercase();
+            let key = format!("mount.{letter}");
+            let reply = app.call(Request::BottleSet { name: name.clone(), key, value: String::new() }).await?;
+            if app.json {
+                return print_json(&reply).map(|_| 0);
+            }
+            println!("removed drive {}: from {}", letter.to_ascii_uppercase(), out::bold(&name));
+            Ok(0)
+        }
         BottleCmd::Reset { name } => {
             let reply = app.call(Request::BottleReset { name: name.clone() }).await?;
             if app.json {
@@ -134,6 +165,9 @@ fn config_pairs(c: &BottleConfig) -> Vec<(String, String)> {
     }
     for (k, v) in &c.dll_overrides {
         rows.push((format!("dll.{k}"), v.clone()));
+    }
+    for (k, v) in &c.mounts {
+        rows.push((format!("mount.{k}"), v.display().to_string()));
     }
     rows
 }

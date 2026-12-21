@@ -88,6 +88,11 @@ pub fn process_ids() -> Vec<CompletionCandidate> {
         .collect()
 }
 
+/// Drive letters for `kadeh bottle mount|unmount` (C: is the bottle, Z: is never mounted).
+pub fn drive_letters() -> Vec<CompletionCandidate> {
+    ('D'..='Y').map(|c| CompletionCandidate::new(format!("{c}:"))).collect()
+}
+
 /// Keys of `kadeh bottle set`. After `KEY=` the completer offers the values that key takes.
 #[derive(Debug, Clone, Copy)]
 pub struct BottleSetKey;
@@ -110,6 +115,7 @@ const KEYS: &[(&str, &str)] = &[
     ("keep_alive=", "keep wineserver and services running: true or false"),
     ("env.", "extra environment variable: env.NAME=VALUE"),
     ("dll.", "DLL override: dll.NAME=MODE"),
+    ("mount.", "host folder as a Wine drive: mount.d=/abs/path (empty unmounts)"),
 ];
 
 fn values_for(key: &str) -> Vec<(String, String)> {

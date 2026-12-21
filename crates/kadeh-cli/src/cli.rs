@@ -260,6 +260,28 @@ pub enum BottleCmd {
         )]
         pairs: Vec<String>,
     },
+    /// Show a host folder as a Wine drive, e.g. `kadeh bottle mount cs2 D: ~/SteamLibrary`.
+    /// Only that folder becomes visible (read/write) to the sandboxed bottle.
+    Mount {
+        /// Bottle name.
+        #[arg(add = ArgValueCandidates::new(complete::bottle_names))]
+        name: String,
+        /// Drive letter, D: to Y:.
+        #[arg(add = ArgValueCandidates::new(complete::drive_letters))]
+        drive: String,
+        /// Host directory.
+        #[arg(value_hint = clap::ValueHint::DirPath)]
+        path: PathBuf,
+    },
+    /// Remove a drive added with `bottle mount`. The host folder is not touched.
+    Unmount {
+        /// Bottle name.
+        #[arg(add = ArgValueCandidates::new(complete::bottle_names))]
+        name: String,
+        /// Drive letter.
+        #[arg(add = ArgValueCandidates::new(complete::drive_letters))]
+        drive: String,
+    },
     /// Re-clone the prefix from the template. Keeps bottle.toml.
     Reset {
         /// Bottle name.

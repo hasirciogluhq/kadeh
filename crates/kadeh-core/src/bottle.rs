@@ -273,10 +273,14 @@ pub fn save_config(paths: &Paths, name: &str, config: &BottleConfig) -> Result<(
 /// an `env.`/`dll.` entry.
 ///
 /// Also: `memory_limit_mb` (empty = none), `memory_policy` (`warn`|`kill_helpers`),
-/// `kill_first` (comma list of exe names), `restart` (`never`|`on_failure`), `keep_alive`.
+/// `kill_first` (comma list of exe names), `restart` (`never`|`on_failure`), `keep_alive`,
+/// `mount.<drive>` (absolute host dir shown as that Wine drive; empty value unmounts).
 pub fn set(paths: &Paths, name: &str, key: &str, value: &str) -> Result<BottleInfo> {
     let mut config = load_config(paths, name)?;
     apply_key(paths, &mut config, key, value)?;
+    if key.starts_with("mount.") {
+        crate::mounts::sync(&paths.bottle_prefix(name), &config.mounts)?;
+    }
     save_config(paths, name, &config)?;
     info(paths, name)
 }
@@ -287,6 +291,15 @@ fn apply_key(paths: &Paths, c: &mut BottleConfig, key: &str, value: &str) -> Res
     }
     if let Some(dll) = key.strip_prefix("dll.") {
         return set_map(&mut c.dll_overrides, dll, value, key);
+    }
+    if let Some(drive) = key.strip_prefix("mount.") {
+        let letter = crate::mounts::parse_drive(drive)?.to_string();
+        if value.is_empty() {
+            c.mounts.remove(&letter);
+        } else {
+            c.mounts.insert(letter, crate::mounts::host_path(Path::new(value))?);
+        }
+        return Ok(());
     }
     match key {
         "graphics" => c.graphics = parse_enum(key, value)?,
@@ -320,7 +333,7 @@ fn apply_key(paths: &Paths, c: &mut BottleConfig, key: &str, value: &str) -> Res
         _ => {
             return Err(Error::InvalidArgument(format!(
                 "unknown key {key:?}; keys: graphics dx12 vulkan network sandbox avx retina debug runtime profile \
-                 memory_limit_mb memory_policy kill_first restart keep_alive env.<NAME> dll.<name>"
+                 memory_limit_mb memory_policy kill_first restart keep_alive env.<NAME> dll.<name> mount.<drive>"
             )))
         }
     }
@@ -403,6 +416,19 @@ mod tests {
         assert!(!untrusted.network);
         assert!(untrusted.sandbox);
         assert_eq!(profile_config(Profile::Default).graphics, Graphics::Wined3d);
+    }
+
+    #[test]
+    fn mount_keys_add_and_remove_drives() {
+        let paths = Paths::at("/nonexistent-kadeh-root");
+        let mut c = BottleConfig::default();
+        let dir = fs::canonicalize(std::env::temp_dir()).unwrap();
+        apply_key(&paths, &mut c, "mount.D:", dir.to_str().unwrap()).unwrap();
+        assert_eq!(c.mounts.get("d"), Some(&dir));
+        assert!(apply_key(&paths, &mut c, "mount.c", dir.to_str().unwrap()).is_err());
+        assert!(apply_key(&paths, &mut c, "mount.e", "relative").is_err());
+        apply_key(&paths, &mut c, "mount.d", "").unwrap();
+        assert!(c.mounts.is_empty());
     }
 
     #[test]

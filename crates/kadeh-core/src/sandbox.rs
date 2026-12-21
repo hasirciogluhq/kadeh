@@ -25,6 +25,7 @@ const SYSTEM_EXEC_DIRS: [&str; 4] = ["/bin", "/sbin", "/usr/bin", "/usr/sbin"];
 ///   the runtime dir (ro), the session dir (rw) and the parent dirs Wine stats (literal, ro);
 /// - deny writes everywhere except the bottle, the session dir, the temp dirs and `/dev`;
 /// - deny process-exec except the runtime dir and the system tool dirs;
+/// - each bottle mount (`mounts`, a Wine drive) read/write, after the denies;
 /// - `[sandbox]` extras from config.toml (`extra`), after the rules above so they win;
 /// - when `config.network` is false, deny `network-outbound (remote ip)` and inbound ip.
 pub fn profile(
@@ -43,8 +44,9 @@ pub fn profile(
 
     // Parents of every allowed dir, so Wine can stat its way down. Literal rules only:
     // the directory's own entries stay hidden.
+    let mounts: Vec<PathBuf> = config.mounts.values().map(|p| canon(p)).collect();
     let mut ancestors = BTreeSet::new();
-    for dir in [&bottle_dir, &session, &runtime_root, &components] {
+    for dir in [&bottle_dir, &session, &runtime_root, &components].into_iter().chain(&mounts) {
         for a in dir.ancestors() {
             if a != Path::new("/") && !a.as_os_str().is_empty() {
                 ancestors.insert(a.to_path_buf());
@@ -68,6 +70,13 @@ pub fn profile(
     s.push_str(&format!("(allow file-read* file-write* (subpath {}))\n", sbpl(&session)));
     s.push_str(&format!("(allow file-read* (subpath {}))\n", sbpl(&runtime_root)));
     s.push_str(&format!("(allow file-read* (subpath {}))\n\n", sbpl(&components)));
+    if !mounts.is_empty() {
+        s.push_str(";; Host folders mounted as Wine drives (bottle.toml mounts) are read/write.\n");
+        for m in &mounts {
+            s.push_str(&format!("(allow file-read* file-write* (subpath {}))\n", sbpl(m)));
+        }
+        s.push('\n');
+    }
     s.push_str(";; Temp dirs (wineserver socket, shader caches) and device nodes.\n");
     s.push_str("(allow file-write* (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/dev\"))\n\n");
     if !extra.extra_read.is_empty() || !extra.extra_write.is_empty() {
@@ -119,9 +128,9 @@ mod tests {
     struct Scratch(PathBuf);
 
     impl Scratch {
-        fn new() -> Self {
+        fn new(tag: &str) -> Self {
             let home = std::env::var_os("HOME").map(PathBuf::from).expect("HOME");
-            let dir = home.join(format!(".kadeh-sandbox-test-{}", std::process::id()));
+            let dir = home.join(format!(".kadeh-sandbox-test-{tag}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             Scratch(dir)
@@ -140,7 +149,7 @@ mod tests {
 
     #[test]
     fn sandbox_exec_allows_bottle_and_denies_home() {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("home");
         let root = scratch.0.join("kadeh");
         let bottle = root.join("bottles/test");
         let secret = scratch.0.join("secret");
@@ -185,6 +194,40 @@ mod tests {
         fs::copy("/usr/bin/true", &exe).unwrap();
         let exec_denied = run_sandboxed(&sb, &[exe.to_str().unwrap()]);
         assert!(!exec_denied.status.success(), "exec from denied dir succeeded");
+    }
+
+    #[test]
+    fn sandbox_exec_allows_a_mount_and_nothing_beside_it() {
+        let scratch = Scratch::new("mount");
+        let root = scratch.0.join("kadeh");
+        let session = root.join("sessions/1");
+        let rt_root = root.join("runtimes/fake");
+        let library = scratch.0.join("library");
+        let sibling = scratch.0.join("sibling");
+        for d in [&root.join("bottles/test"), &session, &rt_root, &library, &sibling] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(library.join("game.txt"), "ok").unwrap();
+        fs::write(sibling.join("key.txt"), "hidden").unwrap();
+        let runtime = Runtime {
+            name: "fake".into(),
+            root: rt_root.clone(),
+            wine: rt_root.join("bin/wine"),
+            wineserver: rt_root.join("bin/wineserver"),
+            d3dmetal: false,
+        };
+        let mut config = BottleConfig::default();
+        config.mounts.insert("d".into(), library.clone());
+        let text = profile(&Paths::at(&root), "test", &config, &runtime, &session, &SandboxConfig::default());
+        let sb = scratch.0.join("profile.sb");
+        fs::write(&sb, &text).unwrap();
+
+        let read = run_sandboxed(&sb, &["/bin/cat", library.join("game.txt").to_str().unwrap()]);
+        assert!(read.status.success(), "mount not readable: {}", String::from_utf8_lossy(&read.stderr));
+        let write = run_sandboxed(&sb, &["/usr/bin/touch", library.join("new").to_str().unwrap()]);
+        assert!(write.status.success(), "mount not writable");
+        let denied = run_sandboxed(&sb, &["/bin/cat", sibling.join("key.txt").to_str().unwrap()]);
+        assert!(!denied.status.success(), "sibling of the mount is readable");
     }
 
     #[test]

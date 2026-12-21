@@ -146,6 +146,7 @@ pub fn plan_with_config(
     if !prefix.join("drive_c").is_dir() {
         return Err(Error::NotFound(format!("prefix of bottle {bottle_name} (run `kadeh bottle reset`)")));
     }
+    crate::mounts::sync(&prefix, &cfg.mounts)?;
     let setup = graphics::prepare(paths, cfg, &rt, &prefix)?;
     let rt = setup.runtime.clone().unwrap_or(rt);
     let home = paths.bottle(bottle_name).join("home");
