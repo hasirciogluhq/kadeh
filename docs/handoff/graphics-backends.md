@@ -1,6 +1,23 @@
 # Graphics backends: handoff
 
-Status: partially done. Code is written for components, per-bottle keys, launch wiring,
+Status (2026-12-21, update): committed (3b5378a, `feat: add graphics backend components and kadeh
+graphics`); `graphics::prepare` restores from `base_runtime_name` and compiles; clippy (config.rs
+derives) is fixed (a0c63b3). The `kadeh graphics test --all` matrix is PARKED by the user's
+priority change (Steam + CS2 first); no FPS numbers exist yet.
+
+Most important finding: GPTK 3.0's D3DMetal does NOT work on upstream wine-devel 11.23 as imported.
+Every GPTK PE DLL (dxgi, d3d10, d3d11, d3d12, atidxx64, nvapi64) imports `ntdll.__wine_unix_call`
+(Wine 7.x ABI; check: `x86_64-w64-mingw32-objdump -p <dll> | grep __wine_unix_call`). The 11.23
+ntdll exports only `__wine_unix_call_dispatcher`, so any process that loads D3D aborts with
+"Call from ... to unimplemented function ntdll.dll.__wine_unix_call, aborting" (seen in Steam's
+steamwebhelper). This also explains the earlier `d3d11.dll failed to initialize`. Options: a shim
+export `__wine_unix_call(h, code, args) { return __wine_unix_call_dispatcher(h, code, args); }`
+(patched ntdll, or an import-table redirect to a small kadeh DLL), then check that the GPTK unix .so
+files still load on 11.23; or use DXMT/DXVK for CS2 DX11; or CS2 `-vulkan` on MoltenVK. Note also
+that a bottle cloned from the `-d3dmetal` template has the GPTK DLLs in system32 until the next
+launch with another backend restores them.
+
+Earlier status: partially done. Code is written for components, per-bottle keys, launch wiring,
 the test runner and the CLI. Live testing has started but has NOT passed for any backend.
 Nothing is committed. Other agents' work (config system, mouse probe, `kadeh-input`,
 `kadeh-probe`) is in the same tree; do not revert it.

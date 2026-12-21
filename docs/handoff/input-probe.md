@@ -1,6 +1,12 @@
 # Handoff: mouse path measurement (kadeh-probe, kadeh debug input)
 
-Status: partially working. The probe builds and runs in the cs2 bottle. The analysis is unit-tested. The synthetic test runs end to end, but the probe does not yet receive the synthetic moves, so no loss numbers exist yet. The workspace does NOT compile right now (see "Build status"). Nothing is committed.
+Status (2026-12-21, update): PARKED by the user's priority change (Steam + CS2 first). The workspace compiles, tests and clippy pass, and this work is committed (e1a7364, `feat: add kadeh debug input mouse probe`). The `Msg` record is finished: the probe now records WM_ACTIVATE (x = wParam), WM_SETFOCUS, WM_KILLFOCUS, WM_MOUSEACTIVATE, WM_LBUTTONDOWN/UP and counts them in `meta.msg_events`. No live run was done after that, so there are still no loss numbers.
+
+Next when resumed: activate the Wine window before posting. `osascript -e 'tell application "System Events" to set frontmost of (first process whose unix id is <wine pid>) to true'` worked for Steam's Wine window (Accessibility is granted to the terminal); use the pid of the process that owns the probe window. Then read the `msg` lines to confirm WM_ACTIVATE. Remember the bottle must not use the GPTK D3DMetal runtime (see the graphics handoff, `__wine_unix_call`); the probe does not load D3D, so it is not affected.
+
+The text below is the earlier state; "Build status" is now resolved.
+
+Earlier status: partially working. The probe builds and runs in the cs2 bottle. The analysis is unit-tested. The synthetic test runs end to end, but the probe does not yet receive the synthetic moves, so no loss numbers exist yet.
 
 ## Goal
 
